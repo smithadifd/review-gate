@@ -503,6 +503,45 @@ def replace_runner_document(r, event, value):
     corrupt_event(r, event.id, payload=dict(event.payload, doc_sha256=digest))
 
 
+@pytest.mark.parametrize("verdict", ["crashed", "unparseable"])
+@pytest.mark.parametrize("key", ["findings", "nits_carried"])
+def test_failed_round_null_list_does_not_block_merge(ledger_rig, verdict, key):
+    r = ledger_rig
+    healthy = (
+        r.writer_receipt(),
+        r.writer_receipt(lane="claude", served_model="claude-opus-x"),
+    )
+    failed = r.writer_receipt(lane="failed", verdict=verdict, open_bugs=None, **{key: None})
+    assert "findings" not in failed.payload and "open_bugs" not in failed.payload
+    result = r.run()
+    assert result.code == 0, result.err
+    assert {e[0] for e in r.port.receipts(r.subject, ITEM)[0]} == {e.id for e in healthy}
+    assert len(r.merge_calls()) == 1
+
+
+def test_counted_null_findings_still_refuses(ledger_rig):
+    from test_receipt_writer import document, write
+    r = ledger_rig
+    data = document(r)
+    event = write(r, data)
+    r.writer_receipt(lane="claude", served_model="claude-opus-x")
+    replace_runner_document(r, event, dict(json.loads(data), findings=None))
+    result = r.run()
+    assert (result.code, result.reason) == (2, "receipt_document_shape"), result.err
+    assert result.err.strip() == "receipt_document_shape: findings"
+    assert r.merge_calls() == []
+
+
+def test_earlier_raised_event_projection_is_bound(ledger_rig):
+    r = ledger_rig
+    raised, _, _, _, _ = settlement_chain(r)
+    corrupt_event(r, raised.id, payload=dict(raised.payload, findings=[], open_bugs=0))
+    result = r.run()
+    assert (result.code, result.reason) == (2, "receipt_document_inconsistent"), result.err
+    assert result.err.strip() == f"receipt_document_inconsistent: {raised.id}"
+    assert r.merge_calls() == []
+
+
 @pytest.mark.parametrize("forgery", ["predecessor", "digest", "verdict", "missing-block"])
 def test_forged_sibling_refuses_by_name(ledger_rig, forgery):
     r = ledger_rig

@@ -88,6 +88,8 @@ def _strip(entry):
 def _entries(doc, event):
     for key in LISTS:
         entries = doc.get(key, [])
+        if entries is None:
+            entries = []
         _need(isinstance(entries, list), event, "entries")
         for entry in entries:
             if isinstance(entry, dict):

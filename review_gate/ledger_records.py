@@ -217,6 +217,7 @@ class LedgerRecords:
                 or documents[e.id].get("fixed_by_delta")
                 or any("settle" in f for key in
                        ("findings", "blocks_carried", "hardened_carried", "nits_carried", "resolved_carried")
+                       if isinstance(documents[e.id].get(key), list)
                        for f in documents[e.id].get(key, ()))
                 for e in slot_events)
             earlier = []

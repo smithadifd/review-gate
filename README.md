@@ -399,8 +399,7 @@ under its lock, so a concurrent record of the same bytes reports `already_record
 Exit 2 prints `<refusal name>: <detail>` on standard error, or `record_failed: <Type>` for any
 other error. There are no other exit codes.
 
-Decision: settlement derivation is separate from receipt storage. Until it exists, a replacing
-record in a deciding slot refuses rather than dropping findings on a sibling's word.
+Settlement is derived from verified receipt documents. A replacing record in a deciding slot decides when its chain and document hold, and refuses by name otherwise.
 
 ## Residual risks
 

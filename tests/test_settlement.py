@@ -889,11 +889,6 @@ def test_block_first_turn_must_be_raising_family():
     refuses([source, final], "lane_probe", earlier=earlier)
 
 
-@pytest.mark.parametrize("verdict", ["unparseable", "crashed"])
-def test_null_findings_refuses_by_name(verdict):
-    refuses([plain(verdict=verdict, findings=None, open_bugs=None)], "entries")
-
-
 def test_plain_round_after_settlement_has_no_inherited_settle_record():
     source, final, earlier = context("harden")
     assert run([source, final], earlier)[0].id == 2
