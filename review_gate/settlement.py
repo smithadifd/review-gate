@@ -4,8 +4,7 @@ Unlike the toolkit, families come from served_model, not lane names, and
 output digests are shape-checked, not replayed. An adjudication may not resolve
 carried findings; the toolkit honours resolved flags set by the seat. Group
 settles and reparses refuse because their evidence is not in the ledger.
-Path metadata is never opened or compared. This module is inert until the
-records port calls it.
+Path metadata is never opened or compared.
 """
 from __future__ import annotations
 

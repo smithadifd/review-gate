@@ -145,9 +145,13 @@ the default branch, outside the gate, that touches an admitted path.
 
 Two deciding receipts from distinct lanes are required. Only reserved `review.receipt` events
 count, bound to repository, pull request, head and files digest. Every inline receipt document
-is verified by the ledger. The reserved event remains authority except that stage 6 derives
-the harden set from those verified bytes through the writer's derivation. Only the highest
-round per lane decides; a replacing record anywhere in that deciding slot refuses `receipt_settlement_unsupported`.
+is verified by the ledger. Sibling-bearing slots also bind every event and earlier raised-root
+document to the writer's derived projection. Stage 6 derives harden ids from verified bytes.
+Each slot validates its ascending-id sibling chain before the highest round per lane decides:
+plain, plain/adjudicated, plain/settled, or plain/adjudicated/settled. Every replacement names
+its immediate predecessor and exact document digest; bad links refuse `receipt_sibling_chain_invalid`.
+Settlement preserves the source verdict and own findings, removing only evidenced carried blocks
+or resolved carried hardens. Only adjudication changes unparseable to approved.
 Only deciding receipts are checked for the current files digest and an empty changes request;
 a later-round approval can correct either failure. Approved and changes-requested receipts count.
 Crashed and unparseable newest rounds never fall back.
@@ -162,6 +166,12 @@ verified documents that cannot derive retain the derivation's refusal name. Stag
 retains the document harden ids for the pre-merge recheck. Round-cap accounting separately reads
 all heads and honours `counts_toward_cap`; counted rounds past three need a standing grant or a
 current cite, without applying the deciding-only digest and empty-request checks.
+Group settlements and reparses refuse `receipt_settlement_group_unsupported` and
+`receipt_reparse_unsupported`. Synthetic payload verdicts/flags and settled cells remain
+`receipt_settlement_unsupported`. Invalid settlement/adjudication evidence retains its named
+refusal; projection disagreement is `receipt_document_inconsistent`. Stage 10 reads again:
+a new valid sibling changes the identity token and refuses `records_moved_before_merge`,
+even if it improves the decision; an invalid sibling propagates its own refusal.
 
 The database's adjacent `config.json` may set `"review_second_family": "anthropic"` (also
 `openai` or `google`). It can only add a family requirement. A malformed, unreadable or symlinked
@@ -417,8 +427,8 @@ record in a deciding slot refuses rather than dropping findings on a sibling's w
 - A second item linking the pull request after intent makes later writes refuse `pr_item_ambiguous`;
   links cannot be removed through this command.
 - Tier is not judged against the change: a lighter-tier receipt counts for any change. No tier or
-  path lowers a requirement. Settlements remain unsupported: a replacing record in a deciding slot
-  refuses `receipt_settlement_unsupported`; replacing records at older heads do not decide.
+  path lowers a requirement. Verified sibling chains decide only at the current head; earlier heads
+  supply raised-root evidence, never a fallback decision. Groups and reparses remain unsupported.
 - The adjacent family configuration is not an owner-authenticated record. Picker capture is defended
   by an external rail, not by the ledger against an in-process caller.
 - Case and Unicode spellings of a lane root are compared by file identity, which only matters on a
