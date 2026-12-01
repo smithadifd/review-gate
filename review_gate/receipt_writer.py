@@ -76,6 +76,9 @@ def prepare_receipt(derived, data, events, *, base, imported_from=None):
         older = [e for e in same if retry is None or e.id < retry.id]
         if not older or source.id != max(e.id for e in older):
             refuse("receipt_supersedes_mismatch", "source is not the newest document in this slot")
+        if (derived.source_kind == "rerun_of"
+                and source.payload["verdict"] not in ("crashed", "unparseable")):
+            refuse("receipt_rerun_verdict_forbidden", "only a failed attempt may be rerun in this slot")
         if derived.adjudicated is not None:
             # A settled sibling of an adjudication: adjudicated_from must name the
             # event its source (the adjudication) supersedes.

@@ -246,3 +246,103 @@ def test_import_third_oversize_document_leaves_all_three_unwritten(ledger_rig):
     code, out, err = invoke(r, directory)
     assert code == 2 and err.startswith("receipt_doc_too_large:"), err
     assert events(r) == before, "write-as-you-go import recorded receipts before the third-file refusal"
+
+
+def test_I01_import_orders_rerun_before_next_round(ledger_rig):
+    from test_receipt_writer import assert_inline, failed_document
+    r = ledger_rig
+    first_data = failed_document(r)
+    first_digest = hashlib.sha256(first_data).hexdigest()
+    for nonce in range(10000):
+        rerun_data = document(r, rerun_of={"sha256": first_digest}, nonce=nonce)
+        rerun_digest = hashlib.sha256(rerun_data).hexdigest()
+        if rerun_digest < first_digest:
+            break
+    assert rerun_digest < first_digest, "fixture must require the immediate source dependency"
+    next_data = document(r, round=2, prior_receipt={"sha256": rerun_digest})
+    directory = store(r, [rerun_data, next_data, first_data])
+    code, _, err = invoke(r, directory)
+    assert code == 0, err
+    receipts = [e for e in events(r) if e.kind == "review.receipt"]
+    assert [e.payload["doc_sha256"] for e in receipts] == [
+        first_digest, rerun_digest, hashlib.sha256(next_data).hexdigest()]
+    assert receipts[1].payload["supersedes"] == receipts[0].id
+    assert receipts[2].payload["prior_receipt"] == receipts[1].id
+    for event, data in zip(receipts, [first_data, rerun_data, next_data]):
+        assert_inline(r, event, data)
+
+
+def test_I02_import_uses_recorded_source_and_retries(ledger_rig):
+    from test_receipt_writer import assert_inline, failed_document, rerun_document, write
+    r = ledger_rig
+    first = write(r, failed_document(r))
+    data = rerun_document(r, first)
+    directory = store(r, [data])
+    code, out, err = invoke(r, directory)
+    assert code == 0 and "written=1" in out, err
+    receipts = [e for e in events(r) if e.kind == "review.receipt"]
+    assert len(receipts) == 2
+    assert receipts[-1].payload["supersedes"] == first.id
+    assert_inline(r, receipts[-1], data)
+    before = events(r)
+    code, out, err = invoke(r, directory)
+    assert code == 0 and "written=0" in out, err
+    assert events(r) == before, "retry changed receipts or attachments"
+
+
+def test_I03_missing_source_preflight_writes_nothing(ledger_rig):
+    r = ledger_rig
+    independent = document(r, lane="a")
+    missing = document(r, rerun_of={"sha256": "0" * 64})
+    directory = store(r, [missing, independent])
+    before = events(r)
+    code, _, err = invoke(r, directory)
+    assert code == 2 and err.startswith("receipt_supersedes_mismatch:"), err
+    assert events(r) == before, "preflight appended an independent receipt or attachment"
+
+
+def test_I04_import_cannot_replace_counted_attempt(ledger_rig):
+    from test_receipt_writer import rerun_document, write
+    r = ledger_rig
+    first = write(r, document(r))
+    directory = store(r, [rerun_document(r, first)])
+    before = events(r)
+    code, _, err = invoke(r, directory)
+    assert code == 2 and err.startswith("receipt_rerun_verdict_forbidden:"), err
+    assert events(r) == before, "refused rerun changed receipts or attachments"
+
+
+def test_I05_old_unmarked_rerun_cannot_be_inferred(ledger_rig):
+    from test_receipt_writer import failed_document, write
+    r = ledger_rig
+    write(r, failed_document(r))
+    independent = document(r, lane="a")
+    old_rerun = document(r)
+    directory = store(r, [old_rerun, independent])
+    before = events(r)
+    code, _, err = invoke(r, directory)
+    assert code == 2 and err.startswith("receipt_supersedes_required:"), err
+    assert events(r) == before, "preflight appended an independent receipt or attachment"
+
+
+def test_I06_repeated_canonical_path_is_not_repaired(ledger_rig):
+    r = ledger_rig
+    data = document(r)
+    directory = store(r, [data])
+    index = directory / "review-run.index"
+    line = index.read_text()
+    index.write_text(line + line)
+    before = events(r)
+    code, _, err = invoke(r, directory)
+    assert code == 2 and err.startswith("import_index_invalid:"), err
+    assert events(r) == before, "duplicate path changed receipts or attachments"
+
+
+def test_I07_overwritten_canonical_bytes_refuse(ledger_rig):
+    r = ledger_rig
+    directory = store(r, [document(r)])
+    (directory / "0" / "review-run.json").write_bytes(document(r, result_path="overwritten"))
+    before = events(r)
+    code, _, err = invoke(r, directory)
+    assert code == 2 and err.startswith("import_index_digest_mismatch:"), err
+    assert events(r) == before, "stale index changed receipts or attachments"

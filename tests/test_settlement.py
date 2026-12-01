@@ -601,7 +601,7 @@ def test_settlement_source_rules(field, value, why):
 
 def test_settlement_cannot_settle_settlement():
     source, final, earlier = context()
-    refuses([source, final, settled(final)], "chained", earlier=earlier)
+    refuses([source, final, settled(final)], "grammar", "receipt_sibling_chain_invalid", earlier)
 
 
 @pytest.mark.parametrize("field,value", [
@@ -931,3 +931,153 @@ def test_null_lists_never_escape_as_other_exceptions(grammar, key):
         except Refusal:
             continue
         assert decision is events[-1]
+
+
+def rerun(source, **changes):
+    doc = plain(rerun_of={"sha256": digest(source)})
+    doc.update(changes)
+    return doc
+
+
+def failed(**changes):
+    return plain(verdict="crashed", open_bugs=None, **changes)
+
+
+def chain_refuses(docs, name="receipt_sibling_chain_invalid", why=None):
+    with pytest.raises(Refusal) as error:
+        run(docs)
+    assert error.value.name == name, error.value.line()
+    if why is not None:
+        assert error.value.detail.endswith(" " + why), error.value.line()
+
+
+def test_S01_rerun_is_effective():
+    first = failed()
+    final = rerun(first)
+    result, events = accepted_run([first, final])
+    assert result is events[-1]
+
+
+def test_S02_failed_prefix_does_not_consume_correction_capacity():
+    first = failed()
+    middle = rerun(first, verdict="crashed", open_bugs=None)
+    attempt = rerun(middle)
+    final = settled(attempt)
+    result, events = accepted_run([first, middle, attempt, final])
+    assert len(events) == 4
+    assert result is events[-1]
+
+
+def test_S03_settled_adjudication_binds_last_attempt():
+    first = failed()
+    middle = rerun(first, verdict="crashed", open_bugs=None)
+    attempt = rerun(middle, verdict="unparseable", open_bugs=None)
+    approved = adjudicate(attempt)
+    final = settled(approved)
+    result, events = accepted_run([first, middle, attempt, approved, final])
+    assert final["adjudicated_from"]["sha256"] == digest(attempt)
+    assert len(events) == 5
+    assert result is events[-1]
+
+
+@pytest.mark.parametrize("defect", ["supersedes", "order", "digest"])
+def test_S04_rerun_edge_binding(defect):
+    first = failed()
+    final = rerun(first)
+    events = [SimpleNamespace(id=1, payload={"doc_sha256": digest(first)}),
+              SimpleNamespace(id=2, payload={"doc_sha256": digest(final), "supersedes": 1})]
+    if defect == "supersedes":
+        events[1].payload["supersedes"] = 999
+    elif defect == "order":
+        events[1].id = 0
+    else:
+        final["rerun_of"]["sha256"] = "0" * 64
+        events[1].payload["doc_sha256"] = digest(final)
+    with pytest.raises(Refusal) as error:
+        check_slot(events, {events[0].id: first, events[1].id: final})
+    assert error.value.name == "receipt_sibling_chain_invalid", error.value.line()
+
+
+@pytest.mark.parametrize("verdict", ["approved", "changes_requested"])
+def test_S05_counted_attempt_cannot_be_rerun(verdict):
+    first = plain(verdict=verdict)
+    chain_refuses([first, rerun(first)])
+
+
+@pytest.mark.parametrize("key,value", [("pr_repo", "other/repo"), ("pr", 99), ("lane", "other"),
+                                      ("round", 3), ("reviewed_head", "f" * 40)])
+def test_S06_rerun_cannot_cross_slot(key, value):
+    first = failed()
+    chain_refuses([first, rerun(first, **{key: value})])
+
+
+def test_S07_rerun_cannot_follow_correction():
+    first = failed()
+    attempt = rerun(first, verdict="unparseable", open_bugs=None)
+    approved = adjudicate(attempt)
+    chain_refuses([first, attempt, approved, rerun(approved)])
+
+
+def test_S08_second_settlement_is_invalid_grammar():
+    first = failed()
+    attempt = rerun(first)
+    final = settled(attempt)
+    chain_refuses([first, attempt, final, settled(final)])
+
+
+@pytest.mark.parametrize("defect", ["absent", "altered"])
+def test_S09_correction_preserves_rerun_marker(defect):
+    first = failed()
+    attempt = rerun(first, verdict="unparseable", open_bugs=None)
+    final = adjudicate(attempt)
+    if defect == "absent":
+        del final["rerun_of"]
+    else:
+        final["rerun_of"] = {"sha256": "0" * 64}
+    chain_refuses([first, attempt, final])
+
+
+@pytest.mark.parametrize("evidence", ["fixed_by_delta", "entry"])
+def test_S10_failed_prefix_cannot_hide_unbound_settlement(evidence):
+    first = failed()
+    entry = dict(finding(), settle={"kind": "lane-probe"})
+    first["fixed_by_delta" if evidence == "fixed_by_delta" else "findings"] = [entry]
+    chain_refuses([first, rerun(first)], "receipt_settlement_invalid", "unbound")
+
+
+def test_S11_failed_final_remains_effective():
+    first = failed()
+    final = rerun(first, verdict="unparseable", open_bugs=None)
+    result, events = run([first, final])
+    assert result is events[-1]
+    assert final["verdict"] == "unparseable"
+
+
+def test_S12_settlement_cannot_change_copied_content():
+    first = failed()
+    attempt = rerun(first)
+    final = settled(attempt)
+    final["requested_model"] = "another-model"
+    chain_refuses([first, attempt, final], "receipt_settlement_invalid", "copied")
+
+
+def test_S13_reparse_with_marker_still_unsupported():
+    first = failed()
+    attempt = rerun(first)
+    final = dict(deepcopy(attempt), reparsed_from={"sha256": digest(attempt)})
+    chain_refuses([first, attempt, final], "receipt_reparse_unsupported")
+
+
+def test_S14_group_settlement_with_marker_still_unsupported():
+    first = failed()
+    attempt = rerun(first)
+    final = settled(attempt)
+    final["fixed_by_delta"] = [dict(finding(), settle={"kind": "group-member"})]
+    chain_refuses([first, attempt, final], "receipt_settlement_group_unsupported")
+
+
+def accepted_run(docs):
+    try:
+        return run(docs)
+    except Refusal as exc:
+        raise AssertionError(f"expected effective event, got {exc.line()}") from exc

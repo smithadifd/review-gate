@@ -166,6 +166,7 @@ class LedgerRecords:
         return result
 
     def _deciding(self, lg, subject, item, *, verified_documents=None):
+        """Validate settlement siblings without granting rerun-chain authority."""
         from .receipt_document import derive_document, parse_document
         from .settlement import check_slot
         if verified_documents is None:
@@ -176,6 +177,8 @@ class LedgerRecords:
         documents = {e.id: parse_document(verified_documents[e.id]) for e in events}
         slots = {}
         for event in events:
+            if "rerun_of" in documents[event.id]:
+                refuse("receipt_settlement_unsupported", str(event.id))
             p = event.payload
             slots.setdefault((p["lane"], p["round"], p["head"]), []).append(event)
         history = None

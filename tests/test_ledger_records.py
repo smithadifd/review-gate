@@ -902,3 +902,51 @@ def test_version_and_package_origin_are_required_before_database_paths(ledger_ri
     refused("ledger_version_unsupported", load_ledger, check)
     (checkout / ".git").mkdir()
     refused("receipt_store_in_lane_root", load_ledger, check)
+
+
+def test_D01_base_port_refuses_rerun_only_slot(ledger_rig):
+    from test_receipt_writer import assert_inline, document, failed_document, rerun_document, write
+    r = ledger_rig
+    first_data = failed_document(r)
+    first = write(r, first_data)
+    final_data = rerun_document(r, first)
+    final = write(r, final_data)
+    other_data = document(r, lane="claude", served_model="claude-opus-x")
+    other = write(r, other_data)
+    for event, data in [(first, first_data), (final, final_data), (other, other_data)]:
+        assert_inline(r, event, data)
+    refused("receipt_settlement_unsupported", r.port.receipts, r.subject, ITEM)
+
+
+@pytest.mark.parametrize("kind", ["adjudicated", "settled"])
+def test_D02_base_port_refuses_correction_of_rerun(ledger_rig, kind):
+    from test_receipt_writer import assert_inline, document, failed_document, rerun_document, write
+    r = ledger_rig
+    first_data = failed_document(r)
+    first = write(r, first_data)
+    attempt_data = rerun_document(r, first, **({"verdict": "unparseable", "open_bugs": None}
+                                              if kind == "adjudicated" else {}))
+    attempt = write(r, attempt_data)
+    correction = dict(json.loads(attempt_data), verdict="approved", open_bugs=0)
+    correction["adjudicated_from" if kind == "adjudicated" else "settled_from"] = {
+        "sha256": attempt.payload["doc_sha256"]}
+    correction_data = json.dumps(correction).encode()
+    final = write(r, correction_data)
+    other_data = document(r, lane="claude", served_model="claude-opus-x")
+    other = write(r, other_data)
+    for event, data in [(first, first_data), (attempt, attempt_data),
+                        (final, correction_data), (other, other_data)]:
+        assert_inline(r, event, data)
+    refused("receipt_settlement_unsupported", r.port.receipts, r.subject, ITEM)
+
+
+def test_D03_base_port_keeps_plain_deciding_identities(ledger_rig):
+    from test_receipt_writer import accepted, assert_inline, document, write
+    r = ledger_rig
+    data = document(r)
+    other_data = document(r, lane="claude", served_model="claude-opus-x")
+    first, other = write(r, data), write(r, other_data)
+    assert_inline(r, first, data)
+    assert_inline(r, other, other_data)
+    token = accepted(r.port.receipts, r.subject, ITEM)
+    assert {identity[0] for identity in token[0]} == {first.id, other.id}
