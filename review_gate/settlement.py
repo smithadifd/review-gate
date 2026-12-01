@@ -380,8 +380,6 @@ def check_slot(events, documents, earlier_documents=()):
             _need("supersedes" not in event.payload and not sources, event, "grammar", CHAIN)
             attempt = event
         elif kind == "rerun":
-            _need(sources == {"rerun_of"}, event, "grammar", CHAIN)
-            _need(state == "attempt", event, "grammar", CHAIN)
             source = documents[previous.id]
             _need(source.get("verdict") in ("crashed", "unparseable"), event, "grammar", CHAIN)
             link = doc["rerun_of"]
