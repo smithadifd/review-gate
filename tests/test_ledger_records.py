@@ -488,6 +488,99 @@ def test_adjudicated_slot_decides_approved(ledger_rig, settle):
     assert len(r.merge_calls()) == 1
 
 
+def imported_adjudicated_chain(r, *, document_base):
+    from hashlib import sha256
+    from test_receipt_import import invoke, store
+    from test_receipt_writer import document, receipt_events, write
+    original = json.loads(document(r, verdict="unparseable", open_bugs=None))
+    if document_base is None:
+        del original["base"]
+    else:
+        original["base"] = document_base
+    original_data = json.dumps(original).encode()
+    final = dict(original, verdict="approved", open_bugs=0,
+                 adjudicated_from={"sha256": sha256(original_data).hexdigest()},
+                 adjudicated_by="reviewer", adjudication_reason="The output confirms approval.",
+                 reconcile_base=r.repo.base_oid)
+    final_data = json.dumps(final).encode()
+    code, _, err = invoke(r, store(r, [original_data, final_data]))
+    assert code == 0, err
+    original_event, final_event = receipt_events(r)
+    other = write(r, document(r, lane="claude", served_model="claude-opus-x"))
+    return original_event, final_event, other
+
+
+@pytest.mark.parametrize("stage", ["receipts", "open_bugs", "hardening"])
+def test_imported_adjudication_uses_resolved_base(ledger_rig, stage):
+    from test_receipt_writer import accepted
+    r = ledger_rig
+    original, final, other = imported_adjudicated_chain(r, document_base=oid("different-base"))
+    assert original.payload["base"] == final.payload["base"] == r.repo.base_oid
+    answer = accepted(getattr(r.port, stage), r.subject, ITEM)
+    assert {identity[0] for identity in answer[0]} == {final.id, other.id}
+    if stage in ("open_bugs", "hardening"):
+        assert answer[1] == ()
+    if stage == "hardening":
+        assert dict(answer[2]) == {final.id: (), other.id: ()}
+
+
+@pytest.mark.parametrize("stage", ["receipts", "open_bugs", "hardening"])
+def test_imported_adjudication_without_document_base_still_refuses(ledger_rig, stage):
+    r = ledger_rig
+    _, final, _ = imported_adjudicated_chain(r, document_base=None)
+    with pytest.raises(Refusal) as exc:
+        getattr(r.port, stage)(r.subject, ITEM)
+    assert (exc.value.name, exc.value.detail) == ("receipt_adjudication_invalid", f"{final.id} copied")
+
+
+@pytest.mark.parametrize("stage", ["receipts", "open_bugs", "hardening"])
+def test_live_settlement_binds_older_import_without_document_base(ledger_rig, stage):
+    from test_receipt_import import invoke, store
+    from test_receipt_runner_documents import cells, entry, second_round
+    from test_receipt_writer import accepted, document, receipt_events, write
+    from test_settlement import settled
+    r = ledger_rig
+    bug = entry("Raised bug", "block", evidence="probed")
+    raised = json.loads(document(r, reviewed_head="b" * 40, findings=[bug],
+                                 cells=cells(block=1), open_bugs=1))
+    del raised["base"]
+    code, _, err = invoke(r, store(r, [json.dumps(raised).encode()]), heads=["b" * 40])
+    assert code == 0, err
+    original, = receipt_events(r)
+    assert original.payload["base"] == r.repo.base_oid
+    data = second_round(r, original, blocks_carried=[bug], reconcile_base="b" * 40,
+                        cells=cells(block=1), open_bugs=1)
+    source = write(r, data)
+    final = settled(json.loads(data))
+    final["settled_from"]["sha256"] = source.payload["doc_sha256"]
+    sibling = write(r, json.dumps(final).encode())
+    other = write(r, document(r, lane="claude", served_model="claude-opus-x"))
+    answer = accepted(getattr(r.port, stage), r.subject, ITEM)
+    assert {identity[0] for identity in answer[0]} == {sibling.id, other.id}
+    if stage in ("open_bugs", "hardening"):
+        assert answer[1] == ()
+
+
+@pytest.mark.parametrize("stage", ["receipts", "open_bugs", "hardening"])
+def test_nonimported_adjudication_refuses_payload_base_mismatch(ledger_rig, stage):
+    r = ledger_rig
+    _, final, _ = adjudicated_chain(r)
+    corrupt_event(r, final.id, payload=dict(final.payload, base=oid("different-base")))
+    with pytest.raises(Refusal) as exc:
+        getattr(r.port, stage)(r.subject, ITEM)
+    assert (exc.value.name, exc.value.detail) == ("receipt_document_inconsistent", str(final.id))
+
+
+@pytest.mark.parametrize("stage", ["receipts", "open_bugs", "hardening"])
+def test_imported_adjudication_refuses_requested_model_tamper(ledger_rig, stage):
+    r = ledger_rig
+    _, final, _ = imported_adjudicated_chain(r, document_base=r.repo.base_oid)
+    corrupt_event(r, final.id, payload=dict(final.payload, requested_model="gpt-altered"))
+    with pytest.raises(Refusal) as exc:
+        getattr(r.port, stage)(r.subject, ITEM)
+    assert (exc.value.name, exc.value.detail) == ("receipt_document_inconsistent", str(final.id))
+
+
 def replace_runner_document(r, event, value):
     """Keep ledger byte verification intact while forging semantic evidence."""
     import base64
