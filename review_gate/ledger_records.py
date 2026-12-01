@@ -189,7 +189,8 @@ class LedgerRecords:
             if event.id in bound:
                 return
             derived = derive_document(verified_documents[event.id])
-            fields = dict(derived.fields, base=derived.document.get("base"))
+            base = event.payload["base"] if "imported_from" in event.payload else derived.document.get("base")
+            fields = dict(derived.fields, base=base)
             findings = [dict(f) for f in fields.get("findings", ())]
             prior = None
             if derived.prior is not None:
