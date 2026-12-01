@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 — 2026-11-30
 
-- Record same-slot reruns with a `rerun_of` document digest, replacing only the newest crashed or unparseable attempt. Counted or future nonfailed predecessors refuse `receipt_rerun_verdict_forbidden`; unresolved sources and unnamed replacements retain their existing refusals. Exact-byte retries remain idempotent.
-- Let the pure settlement checker read a failed-attempt prefix followed by a last attempt, optional adjudication and optional settlement. Failed retries do not consume correction capacity; inherited rerun provenance is preserved and settled adjudication binds the last attempt. Indexed import shares the same derivation without repairing repeated paths or inferring absent markers.
-- Keep rerun chains outside the base merge port's authority: any slot with an immediate or inherited `rerun_of` source refuses `receipt_settlement_unsupported` until the owner elects otherwise. Verified settlement and adjudication chains without reruns continue to decide.
+- Validate the current files digest and reject empty changes requests only for deciding receipts, so a later-round approval can correct either failure. Round-cap accounting still reads all heads and honours which rounds count. (#23)
+- Accept verified settlement and adjudication sibling chains at the current head, checking exact predecessor links and document evidence before deciding. Settlement preserves the source verdict and own findings; adjudication alone can change an unparseable verdict to approved. Recheck sibling identity before merging; groups and reparses remain unsupported. (#24)
+- Record same-slot reruns linked by document digest to the newest crashed or unparseable attempt, with exact-byte retries remaining idempotent. The settlement checker and indexed import accept failed-attempt prefixes without consuming correction capacity, preserve inherited rerun provenance and bind adjudication to the last attempt. A slot that holds an immediate or inherited rerun is still refused by the base merge port with `receipt_settlement_unsupported` until the owner elects otherwise. (#25)
+
+Install with `@v0.4.1`.
 
 ## 0.4.0 — 2026-11-25
 
