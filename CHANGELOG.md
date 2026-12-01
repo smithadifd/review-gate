@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.2 — 2026-12-01
+
+- Bind an imported receipt's stored event to its verified document using the base the importer resolved and recorded, not a base re-derived at decision time. Live receipts still use the document's base. An adjudication whose document has no base is still refused, and rerun chains remain refused by the base merge port. (#27)
+
+Install with `@v0.4.2`.
+
 ## 0.4.1 — 2026-11-30
 
 - Validate the current files digest and reject empty changes requests only for deciding receipts, so a later-round approval can correct either failure. Round-cap accounting still reads all heads and honours which rounds count. (#23)
