@@ -21,7 +21,7 @@ from .refusal import refuse
 SETTLEMENT = "receipt_settlement_invalid"
 CHAIN = "receipt_sibling_chain_invalid"
 ADJUDICATION = "receipt_adjudication_invalid"
-SOURCES = {"settled_from", "adjudicated_from", "reparsed_from"}
+SOURCES = {"settled_from", "adjudicated_from", "reparsed_from", "rerun_of"}
 RECORD = {"settled_from", "settled_by", "settled_at", "settle_reason", "settle_open"}
 CHANGED = {"fixed_by_delta", "resolved_carried", "blocks_carried", "hardened_carried", "cells", "open_bugs"}
 PATHS = {"receipt", "output_path", "raw_path", "result_path"}
@@ -349,17 +349,19 @@ def check_slot(events, documents, earlier_documents=()):
     against the slot's source, not re-derived across rounds. The caller verifies
     document bytes and event/document findings consistency, not this check.
 
-    Grammar: plain; plain/adjudicated; plain/settled;
-    plain/adjudicated/settled. Content checks constrain their verdicts.
+    Grammar: zero or more failed attempts linked by rerun_of, one last attempt,
+    optionally adjudicated and then optionally settled. Only the correction tail
+    (including its source attempt) is bounded to three events.
     The optional earlier iterable is consumed once; no input is modified.
     """
     events = tuple(events)
     if not events:
         refuse(CHAIN, "0 grammar")
     last = events[-1]
-    _need(len(events) <= 3, last, "grammar", CHAIN)
+    state = "attempt"
     earlier = tuple(earlier_documents)
     previous = None
+    attempt = None
     for event in events:
         _need(event.id in documents and isinstance(documents[event.id], dict), event, "document", CHAIN)
         doc = documents[event.id]
@@ -369,30 +371,58 @@ def check_slot(events, documents, earlier_documents=()):
                       for entry in _entries(doc, event)),
               event, "group", "receipt_settlement_group_unsupported")
         sources = set(doc) & SOURCES
-        kind = "settled" if "settled_from" in sources else "adjudicated" if sources else "plain"
-        _need((previous is None and "supersedes" not in event.payload and not sources)
-              or (previous is not None and type(event.payload.get("supersedes")) is int
+        corrections = sources - {"rerun_of"}
+        kind = ("settled" if "settled_from" in sources else
+                "adjudicated" if "adjudicated_from" in sources else
+                "rerun" if "rerun_of" in sources else "plain")
+        if previous is None:
+            _need("supersedes" not in event.payload and not sources, event, "grammar", CHAIN)
+            attempt = event
+        elif kind == "rerun":
+            _need(sources == {"rerun_of"}, event, "grammar", CHAIN)
+            _need(state == "attempt", event, "grammar", CHAIN)
+            source = documents[previous.id]
+            _need(source.get("verdict") in ("crashed", "unparseable"), event, "grammar", CHAIN)
+            link = doc["rerun_of"]
+            _need(type(event.payload.get("supersedes")) is int
                   and event.payload["supersedes"] == previous.id and event.id > previous.id
-                  and sources in ({"settled_from"}, {"adjudicated_from"},
-                                  {"settled_from", "adjudicated_from"})), event, "grammar", CHAIN)
-        if previous is not None:
+                  and isinstance(link, dict) and _matches(SHA, link.get("sha256"))
+                  and _same(link["sha256"], previous.payload.get("doc_sha256")),
+                  event, "grammar", CHAIN)
+            _need(all(key in doc and key in source and _same(doc[key], source[key])
+                      for key in ("pr_repo", "pr", "lane", "round", "reviewed_head")),
+                  event, "grammar", CHAIN)
+            attempt = event
+        else:
+            _need(corrections in ({"settled_from"}, {"adjudicated_from"},
+                                  {"settled_from", "adjudicated_from"})
+                  and type(event.payload.get("supersedes")) is int
+                  and event.payload["supersedes"] == previous.id and event.id > previous.id,
+                  event, "grammar", CHAIN)
+            _need((kind == "adjudicated" and state == "attempt")
+                  or (kind == "settled" and state in ("attempt", "adjudicated")),
+                  event, "grammar", CHAIN)
             source_key = "settled_from" if kind == "settled" else "adjudicated_from"
             link = doc[source_key]
             _need(isinstance(link, dict) and _matches(SHA, link.get("sha256"))
                   and _same(link["sha256"], previous.payload.get("doc_sha256")), event, "digest", CHAIN)
             source = documents[previous.id]
+            _need(("rerun_of" in doc) == ("rerun_of" in source)
+                  and _same(doc.get("rerun_of"), source.get("rerun_of")), event, "grammar", CHAIN)
             if kind == "adjudicated":
                 _adjudication(doc, source, event)
             else:
                 if "adjudicated_from" in sources:
                     link = doc["adjudicated_from"]
                     _need(isinstance(link, dict) and _matches(SHA, link.get("sha256"))
-                          and _same(link["sha256"], events[0].payload.get("doc_sha256")),
+                          and _same(link["sha256"], attempt.payload.get("doc_sha256")),
                           event, "digest", CHAIN)
                 _settlement(doc, source, earlier, event)
+            state = kind
         previous = event
-    deciding = documents[last.id]
-    _need("settled_from" in deciding or (
-        _same(deciding.get("fixed_by_delta", []), [])
-        and not any("settle" in entry for entry in _entries(deciding, last))), last, "unbound")
+    for event in events:
+        doc = documents[event.id]
+        _need("settled_from" in doc or (
+            _same(doc.get("fixed_by_delta", []), [])
+            and not any("settle" in entry for entry in _entries(doc, event))), event, "unbound")
     return last

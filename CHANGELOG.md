@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Record same-slot reruns with a `rerun_of` document digest, replacing only the newest crashed or unparseable attempt. Counted or future nonfailed predecessors refuse `receipt_rerun_verdict_forbidden`; unresolved sources and unnamed replacements retain their existing refusals. Exact-byte retries remain idempotent.
+- Let the pure settlement checker read a failed-attempt prefix followed by a last attempt, optional adjudication and optional settlement. Failed retries do not consume correction capacity; inherited rerun provenance is preserved and settled adjudication binds the last attempt. Indexed import shares the same derivation without repairing repeated paths or inferring absent markers.
+- Keep the base merge port's `receipt_settlement_unsupported` boundary unchanged, including rerun-only deciding slots.
+
 ## 0.4.0 — 2026-11-25
 
 - A library caller may supply stage 8 through the keyword-only `gate.run(..., ci_stage=...)`; the command line never can (`--ci-stage=...` refuses `argument_unknown`). The selection is checked before stage 9; invalid shapes refuse `ci_stage_selection_invalid`. (#18)

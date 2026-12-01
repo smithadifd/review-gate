@@ -166,6 +166,11 @@ class LedgerRecords:
         return result
 
     def _deciding(self, lg, subject, item, *, verified_documents=None):
+        """The base port rejects supersedes in deciding slots, including reruns.
+
+        Document-validating overrides own sibling acceptance; merely storing a
+        failed-attempt chain grants this port no additional merge authority.
+        """
         events = self._events(lg, subject, item, verified_documents=verified_documents)
         if not events:
             refuse("receipts_missing", subject.url)

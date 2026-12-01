@@ -227,7 +227,34 @@ in the attached bytes but do not supply receipt event fields. Use the exact name
 | `cells` | Required for deciding verdicts; object | Exactly `block`, `harden`, `nit`, each a nonnegative integer. `block` counts own block findings plus all `blocks_carried`; `harden` and `nit` count own findings only. Carried hardens/nits add no cell count. |
 | `open_bugs` | Required for deciding verdicts; nonnegative integer | Must equal `cells.block` and the number of derived block entries. For `crashed`/`unparseable`, omit or give null. |
 | `prior_receipt` | Required at round ≥ 2; object | `{"sha256": "<prior-document-sha256>"}`: 64 lowercase hex characters naming the already-recorded document of this lane's previous round on this PR's item. Forbidden at round 1. This is a document digest, not an event id. |
-| `settled_from`, `adjudicated_from`, `reparsed_from` | Optional objects | Each has `{"sha256": "<source-document-sha256>"}` naming the newest recorded document in the same lane/round/head slot. At most one, except `settled_from` plus `adjudicated_from`: the latter must name the event the former supersedes. These write replacing siblings, but merge currently refuses a replacing record in a deciding slot. |
+| `rerun_of` | Optional object | `{"sha256": "<failed-document-sha256>"}` names the newest recorded `crashed` or `unparseable` document in the same item/repository/PR/lane/round/head slot. A rerun derives `supersedes` from that digest, never from a path or caller-supplied event id. |
+| `settled_from`, `adjudicated_from`, `reparsed_from` | Optional objects | Each has `{"sha256": "<source-document-sha256>"}` naming the newest recorded document in the same slot. At most one correction source, except `settled_from` plus `adjudicated_from`: the latter names the event the former supersedes. Corrections may also retain `rerun_of` unchanged as provenance. |
+
+Every present source digest must be exactly 64 lowercase hexadecimal characters.
+Immediate source precedence is `settled_from`, `adjudicated_from`, `reparsed_from`,
+then `rerun_of`; inherited rerun provenance is not another immediate edge. Source
+paths are unopened metadata. A missing, ambiguous, stale or other-slot rerun source
+refuses `receipt_supersedes_mismatch`. A nonfailed predecessor refuses
+`receipt_rerun_verdict_forbidden`; an occupied slot without a source still refuses
+`receipt_supersedes_required`. Exact-byte retries write nothing, even after later
+siblings. The next round's `prior_receipt` names the recorded rerun, while carried
+findings still link to the previous round, not to this round's failed attempt.
+
+The pure settlement checker accepts a failed-attempt prefix linked by `rerun_of`,
+one last attempt, optional adjudication, then optional settlement. Failed retries
+do not consume the three-event correction capacity (source attempt included).
+Reruns cannot replace counted verdicts or follow corrections. Each correction
+preserves its source's rerun marker; settled adjudication binds the last attempt,
+not the first failure. Every attempt is checked for unbound settlement evidence.
+Invalid rerun chains refuse `receipt_sibling_chain_invalid`; reparse and group
+settlement remain unsupported. Only the final effective event is returned.
+
+Storage and import accept these links, but the base merge port still refuses
+`receipt_settlement_unsupported` for any replacing record in a deciding slot,
+including rerun-only chains. Acceptance requires a document-validating override.
+Import needs retained, distinct indexed paths: repeated canonical paths still
+refuse `import_index_invalid`, or `import_index_digest_mismatch` when stale bytes
+are encountered first. It does not repair indexes or infer missing rerun markers.
 
 For deciding verdicts, entries of `findings`, `hardened_carried`, `blocks_carried` and
 `nits_carried` use this shape:
@@ -389,8 +416,8 @@ under its lock, so a concurrent record of the same bytes reports `already_record
 Exit 2 prints `<refusal name>: <detail>` on standard error, or `record_failed: <Type>` for any
 other error. There are no other exit codes.
 
-Decision: settlement derivation is separate from receipt storage. Until it exists, a replacing
-record in a deciding slot refuses rather than dropping findings on a sibling's word.
+Decision: sibling validation is separate from receipt storage. The base merge port
+still refuses replacing records rather than dropping findings on a sibling's word.
 
 ## Residual risks
 

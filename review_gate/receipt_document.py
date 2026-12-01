@@ -18,7 +18,7 @@ COMMIT = re.compile(r"[0-9a-f]{40}")
 ROOT = re.compile(r"[^\s:#]+:[1-9][0-9]*@[0-9a-f]{16}")
 TOKEN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 CAP = 65536
-SOURCES = ("settled_from", "adjudicated_from", "reparsed_from")
+SOURCES = ("settled_from", "adjudicated_from", "reparsed_from", "rerun_of")
 # Each carried list's cell: an entry of the list takes it, and one recorded in
 # another cell refuses.
 LIST_CELLS = {"hardened_carried": "harden", "blocks_carried": "block", "nits_carried": "nit"}
@@ -124,6 +124,7 @@ class DerivedReceipt:
     fields: dict
     carried: tuple
     prior: str | None
+    source_kind: str | None
     source: str | None
     adjudicated: str | None = None
     harden_ids: frozenset[str] = frozenset()
@@ -164,13 +165,17 @@ def derive_document(data):
         refuse("receipt_family_mismatch", "family has no served_model")
     prior = document_digest(doc.get("prior_receipt"), "prior_receipt") if fields["round"] >= 2 else None
     _shape(fields["round"] >= 2 or "prior_receipt" not in doc, "prior_receipt at round 1")
-    # One source, or a settled sibling of an adjudication: settling copies the
-    # adjudication whole, so it keeps adjudicated_from and adds settled_from, the
-    # source it supersedes. Any other pair, and all three, refuse.
+    # Corrections may retain rerun_of as provenance, never as a second edge.
     sources = [key for key in SOURCES if key in doc]
-    _shape(len(sources) <= 1 or sources == ["settled_from", "adjudicated_from"], "sibling source")
-    source = document_digest(doc[sources[0]], sources[0]) if sources else None
-    adjudicated = document_digest(doc["adjudicated_from"], "adjudicated_from") if len(sources) == 2 else None
+    corrections = set(sources) - {"rerun_of"}
+    _shape(corrections in (set(), {"settled_from"}, {"adjudicated_from"},
+                           {"reparsed_from"}, {"settled_from", "adjudicated_from"}),
+           "sibling source")
+    digests = {key: document_digest(doc[key], key) for key in sources}
+    source_kind = sources[0] if sources else None
+    source = digests[source_kind] if source_kind is not None else None
+    adjudicated = (digests["adjudicated_from"]
+                   if "settled_from" in sources and "adjudicated_from" in sources else None)
     carried = []
     harden_ids = set()
     if verdict in ("approved", "changes_requested"):
@@ -238,4 +243,5 @@ def derive_document(data):
         fields.update(findings=findings, open_bugs=doc["open_bugs"])
     else:
         _shape(doc.get("open_bugs") is None and not doc.get("findings"), "failed verdict counts")
-    return DerivedReceipt(doc, fields, tuple(carried), prior, source, adjudicated, frozenset(harden_ids))
+    return DerivedReceipt(doc, fields, tuple(carried), prior, source_kind, source,
+                          adjudicated, frozenset(harden_ids))
