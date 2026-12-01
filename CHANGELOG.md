@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Correct the 0.4.1 rerun entry: a nonfailed predecessor refuses `receipt_rerun_verdict_forbidden`. Indexed import neither repairs repeated paths nor infers missing paths or rerun markers.
+- Correct the 0.4.1 merge-port scope and README: any current-head receipt containing immediate or inherited `rerun_of` provenance refuses the whole decision with `receipt_settlement_unsupported`, even outside a deciding slot. Verified settlement and adjudication chains without reruns continue to decide.
+- Test that the package's `__version__` matches the version in `pyproject.toml`.
+
 ## 0.4.2 — 2026-12-01
 
 - Bind an imported receipt's stored event to its verified document using the base the importer resolved and recorded, not a base re-derived at decision time. Live receipts still use the document's base. An adjudication whose document has no base is still refused, and rerun chains remain refused by the base merge port. (#27)
