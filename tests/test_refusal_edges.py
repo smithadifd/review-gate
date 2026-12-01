@@ -71,13 +71,18 @@ def test_malformed_receipt_refuses(ledger_rig):
 @pytest.mark.parametrize("damage", ["orphan", "wrong-prior"])
 def test_invalid_supersedes_refuses(ledger_rig, damage):
     r = ledger_rig
-    first, _ = r.pair()
+    from test_receipt_writer import document, write
+    from test_ledger_records import settlement_chain
     if damage == "orphan":
-        event = first
+        event = write(r, document(r))
+        write(r, document(r, lane="claude", served_model="claude-opus-x"))
     else:
-        event = r.receipt(supersedes=first.id)
+        _, _, event, _, _ = settlement_chain(r)
     corrupt_event(r, event.id, payload={**event.payload, "supersedes": 999999})
-    refused("receipt_supersedes_invalid", r.port.receipts, r.subject, ITEM)
+    result = r.run()
+    assert (result.code, result.reason) == (2, "receipt_sibling_chain_invalid"), result.err
+    assert result.err.strip() == f"receipt_sibling_chain_invalid: {event.id} grammar"
+    assert r.merge_calls() == []
 
 
 def test_invalid_merge_key_refuses(ledger_rig):

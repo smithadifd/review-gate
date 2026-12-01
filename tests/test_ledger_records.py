@@ -368,8 +368,9 @@ def test_grant_withdrawal_between_passes_is_live(ledger_rig):
 
 def test_superseding_evidence_changes_recheck_token(ledger_rig):
     r = ledger_rig
-    first = r.documented_receipt()
-    r.documented_receipt("claude")
+    _, first, _, other, data = settlement_chain(r, write_sibling=False)
+    origin = first.payload["findings"][0]["id"]
+    r.grant(waiver_grant_id(r.subject.repo, r.subject.number, origin))
     before = r.port.receipts(r.subject, ITEM)
     transport = r.fake.transport()
     changed = False
@@ -379,13 +380,20 @@ def test_superseding_evidence_changes_recheck_token(ledger_rig):
             nonlocal changed
             if not changed and argv[:2] == ["api", f"repos/{r.repo.slug}/git/ref/heads/main"]:
                 changed = True
-                r.documented_receipt(round_=2, prior_receipt=first.id)
+                from test_receipt_writer import write
+                write(r, data)
             return transport.run(argv)
 
     result = r.run(gh=ChangingGh())
     assert result.reason == "records_moved_before_merge", result.err
     assert r.merge_calls() == []
+    from ledger import open_ledger
+    with open_ledger(r.db, create=False) as lg:
+        assert lg.events(kind="review.merge-intent") == []
     assert r.port.receipts(r.subject, ITEM) != before, "superseding evidence must change the receipts token"
+    after = r.port.receipts(r.subject, ITEM)
+    assert first.id not in {e[0] for e in after[0]}
+    assert other.id in {e[0] for e in after[0]}
 
 
 def corrupt_event(r, event_id, *, payload=None, version=None, kind=None):
@@ -403,13 +411,229 @@ def corrupt_event(r, event_id, *, payload=None, version=None, kind=None):
             conn.execute("UPDATE events SET kind=? WHERE id=?", (kind, event_id))
 
 
-@pytest.mark.parametrize("shape", ["settled", "adjudicated", "cell"])
-def test_settlement_shapes_refuse_without_document_parsing(ledger_rig, shape):
+def settlement_chain(r, *, verdict="approved", hardens=False, own_block=False, write_sibling=True):
+    """Real runner bytes, with an old-head raised root and exact writer digests."""
+    from test_receipt_runner_documents import cells, entry, first_round, second_round
+    from test_receipt_writer import document, write
+    from test_settlement import settled
+    bug = entry("Raised bug", "block", evidence="probed")
+    resolved = entry("Resolved harden", "harden", line=2, evidence="probed")
+    own = entry("Keep hardening", "harden", line=3)
+    raised = first_round(r, [bug, resolved] if hardens else [bug], reviewed_head="b" * 40)
+    findings = [entry("Own nit", "nit", line=4)] if verdict == "changes_requested" else []
+    if hardens:
+        findings.append(own)
+    if own_block:
+        findings.append(entry("Own block", "block", line=9))
+    data = second_round(
+        r, raised, verdict=verdict, findings=findings, blocks_carried=[bug],
+        hardened_carried=[resolved] if hardens else [], reconcile_base="b" * 40,
+        cells=cells(block=1 + int(own_block), harden=int(hardens),
+                    nit=int(verdict == "changes_requested")), open_bugs=1 + int(own_block))
+    source = write(r, data)
+    final = settled(json.loads(data))
+    final["settled_from"]["sha256"] = source.payload["doc_sha256"]
+    sibling_data = json.dumps(final).encode()
+    other = write(r, document(r, lane="claude", served_model="claude-opus-x"))
+    if hardens:
+        from review_gate.receipt_document import finding_id
+        r.followup(finding_id(own))
+    sibling = write(r, sibling_data) if write_sibling else None
+    return raised, source, sibling, other, sibling_data
+
+
+@pytest.mark.parametrize("verdict", ["approved", "changes_requested"])
+def test_settled_sibling_clears_carried_block(ledger_rig, verdict):
+    r = ledger_rig
+    raised, source, sibling, other, data = settlement_chain(r, verdict=verdict, hardens=True)
+    result = r.run()
+    assert result.code == 0, result.err
+    selected = r.port.receipts(r.subject, ITEM)[0]
+    assert {e[0] for e in selected} == {sibling.id, other.id}
+    assert sibling.payload["verdict"] == json.loads(data)["verdict"] == verdict
+    assert other.payload["verdict"] == "approved"
+    assert r.port.open_bugs(r.subject, ITEM)[1] == (), "settled block needs no waiver"
+    hardening = r.port.hardening(r.subject, ITEM)
+    own = next(f["id"] for f in sibling.payload["findings"] if f["cell"] == "harden")
+    assert [e[0] for e in hardening[1]] == [own]
+    assert dict(hardening[2])[sibling.id] == (own,)
+    assert len(r.merge_calls()) == 1
+
+
+def adjudicated_chain(r, *, settle=False):
+    from test_receipt_writer import document, write
+    from test_settlement import settled
+    original = write(r, document(r, verdict="unparseable", open_bugs=None))
+    data = document(r, adjudicated_from={"sha256": original.payload["doc_sha256"]},
+                    adjudicated_by="reviewer", adjudication_reason="The output confirms approval.",
+                    reconcile_base=r.repo.base_oid)
+    adjudicated = write(r, data)
+    last = adjudicated
+    if settle:
+        final = settled(json.loads(data))
+        final["settled_from"]["sha256"] = adjudicated.payload["doc_sha256"]
+        last = write(r, json.dumps(final).encode())
+    other = write(r, document(r, lane="claude", served_model="claude-opus-x"))
+    return original, last, other
+
+
+@pytest.mark.parametrize("settle", [False, True], ids=["adjudicated", "adjudicated-settled"])
+def test_adjudicated_slot_decides_approved(ledger_rig, settle):
+    r = ledger_rig
+    original, last, other = adjudicated_chain(r, settle=settle)
+    result = r.run()
+    assert result.code == 0, result.err
+    assert {e[0] for e in r.port.receipts(r.subject, ITEM)[0]} == {last.id, other.id}
+    assert last.payload["verdict"] == "approved"
+    assert len(r.merge_calls()) == 1
+
+
+def replace_runner_document(r, event, value):
+    """Keep ledger byte verification intact while forging semantic evidence."""
+    import base64
+    import hashlib
+    from ledger import open_ledger
+    with open_ledger(r.db, create=False) as lg:
+        attached = next(e for e in lg.events(kind="doc.attached")
+                        if e.payload["sha256"] == event.payload["doc_sha256"])
+    data = json.dumps(value).encode()
+    digest = hashlib.sha256(data).hexdigest()
+    corrupt_event(r, attached.id, payload=dict(attached.payload, sha256=digest, size=len(data),
+                                             content_b64=base64.b64encode(data).decode()))
+    corrupt_event(r, event.id, payload=dict(event.payload, doc_sha256=digest))
+
+
+@pytest.mark.parametrize("verdict", ["crashed", "unparseable"])
+@pytest.mark.parametrize("key", ["findings", "nits_carried"])
+def test_failed_round_null_list_does_not_block_merge(ledger_rig, verdict, key):
+    r = ledger_rig
+    healthy = (
+        r.writer_receipt(),
+        r.writer_receipt(lane="claude", served_model="claude-opus-x"),
+    )
+    failed = r.writer_receipt(lane="failed", verdict=verdict, open_bugs=None, **{key: None})
+    assert "findings" not in failed.payload and "open_bugs" not in failed.payload
+    result = r.run()
+    assert result.code == 0, result.err
+    assert {e[0] for e in r.port.receipts(r.subject, ITEM)[0]} == {e.id for e in healthy}
+    assert len(r.merge_calls()) == 1
+
+
+def test_counted_null_findings_still_refuses(ledger_rig):
+    from test_receipt_writer import document, write
+    r = ledger_rig
+    data = document(r)
+    event = write(r, data)
+    r.writer_receipt(lane="claude", served_model="claude-opus-x")
+    replace_runner_document(r, event, dict(json.loads(data), findings=None))
+    result = r.run()
+    assert (result.code, result.reason) == (2, "receipt_document_shape"), result.err
+    assert result.err.strip() == "receipt_document_shape: findings"
+    assert r.merge_calls() == []
+
+
+def test_earlier_raised_event_projection_is_bound(ledger_rig):
+    r = ledger_rig
+    raised, _, _, _, _ = settlement_chain(r)
+    corrupt_event(r, raised.id, payload=dict(raised.payload, findings=[], open_bugs=0))
+    result = r.run()
+    assert (result.code, result.reason) == (2, "receipt_document_inconsistent"), result.err
+    assert result.err.strip() == f"receipt_document_inconsistent: {raised.id}"
+    assert r.merge_calls() == []
+
+
+@pytest.mark.parametrize("forgery", ["predecessor", "digest", "verdict", "missing-block"])
+def test_forged_sibling_refuses_by_name(ledger_rig, forgery):
+    r = ledger_rig
+    _, source, sibling, _, data = settlement_chain(
+        r, verdict="changes_requested", own_block=forgery == "missing-block")
+    if forgery == "predecessor":
+        corrupt_event(r, sibling.id, payload=dict(sibling.payload, supersedes=999999))
+        name, detail = "receipt_sibling_chain_invalid", f"{sibling.id} grammar"
+    elif forgery == "digest":
+        value = json.loads(data)
+        value["settled_from"]["sha256"] = "f" * 64
+        replace_runner_document(r, sibling, value)
+        name, detail = "receipt_sibling_chain_invalid", f"{sibling.id} digest"
+    else:
+        payload = dict(sibling.payload)
+        if forgery == "verdict":
+            payload["verdict"] = "approved"
+        else:
+            payload["findings"] = [f for f in payload["findings"] if f["cell"] != "block"]
+            payload["open_bugs"] = 0
+        corrupt_event(r, sibling.id, payload=payload)
+        name, detail = "receipt_document_inconsistent", str(sibling.id)
+    result = r.run()
+    assert (result.code, result.reason) == (2, name), result.err
+    assert result.err.strip() == f"{name}: {detail}"
+    assert r.merge_calls() == []
+
+
+def test_group_settlement_still_refuses(ledger_rig):
+    r = ledger_rig
+    _, _, sibling, _, data = settlement_chain(r)
+    value = json.loads(data)
+    value["fixed_by_delta"][0]["settle"]["group"] = "unsupported"
+    replace_runner_document(r, sibling, value)
+    result = r.run()
+    assert (result.code, result.reason) == (2, "receipt_settlement_group_unsupported"), result.err
+    assert r.merge_calls() == []
+
+
+def test_reparse_still_refuses(ledger_rig):
+    from ledger import open_ledger
+    from ledger.receipts import write_receipt
+    from review_gate.receipt_document import derive_document
+    from test_receipt_writer import document, write
+    r = ledger_rig
+    data = document(r, reparsed_from={"sha256": "f" * 64})
+    fields = dict(derive_document(data).fields, base=r.repo.base_oid)
+    with open_ledger(r.db, create=False) as lg:
+        write_receipt(lg, ITEM, fields, data)
+    write(r, document(r, lane="claude", served_model="claude-opus-x"))
+    result = r.run()
+    assert (result.code, result.reason) == (2, "receipt_reparse_unsupported"), result.err
+    assert r.merge_calls() == []
+
+
+@pytest.mark.parametrize("damage,name", [
+    ("missing", "receipt_doc_missing"), ("path", "receipt_doc_not_inline"),
+    ("bytes", "receipt_doc_altered")])
+def test_settlement_document_is_verified_inline(ledger_rig, damage, name):
+    import base64
+    from ledger import open_ledger
+    r = ledger_rig
+    _, _, sibling, _, data = settlement_chain(r)
+    with open_ledger(r.db, create=False) as lg:
+        attached = next(e for e in lg.events(kind="doc.attached")
+                        if e.payload["sha256"] == sibling.payload["doc_sha256"])
+    payload = dict(attached.payload)
+    if damage == "missing":
+        payload["role"] = "other"
+    elif damage == "bytes":
+        payload["content_b64"] = base64.b64encode(data + b"\n ").decode()
+    else:
+        root = Path(str(r.db) + ".documents")
+        root.mkdir()
+        (root / "settlement.json").write_bytes(data)
+        payload.pop("content_b64")
+        payload["path"] = "settlement.json"
+    corrupt_event(r, attached.id, payload=payload)
+    result = r.run()
+    assert (result.code, result.reason) == (2, name), result.err
+    assert r.merge_calls() == []
+
+
+@pytest.mark.parametrize("shape", ["settled", "adjudicated", "cell", "verdict-settled", "verdict-adjudicated"])
+def test_synthetic_settlement_shapes_still_refuse(ledger_rig, shape):
     r = ledger_rig
     first, _ = r.pair()
     payload = dict(first.payload)
     if shape == "cell":
         payload["findings"] = [{"id": "f.py:1#x", "cell": "settled"}]
+    elif shape.startswith("verdict-"):
+        payload["verdict"] = shape.removeprefix("verdict-")
     else:
         payload[shape] = True
     corrupt_event(r, first.id, payload=payload)
