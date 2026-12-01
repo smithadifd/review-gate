@@ -259,10 +259,11 @@ not the first failure. Every attempt is checked for unbound settlement evidence.
 Invalid rerun chains refuse `receipt_sibling_chain_invalid`; reparse and group
 settlement remain unsupported. Only the final effective event is returned.
 
-Storage and import accept these links, but the base merge port still refuses
-`receipt_settlement_unsupported` for any slot containing an immediate or inherited
-`rerun_of` source, until the owner elects otherwise. Settlement and adjudication
-chains without reruns decide when their verified documents and projections hold.
+Storage and import accept these links, but the base merge port still refuses the
+whole decision with `receipt_settlement_unsupported` if any current-head receipt
+contains an immediate or inherited `rerun_of` marker, even outside a deciding
+slot, until the owner elects otherwise. Settlement and adjudication chains without
+reruns decide when their verified documents and projections hold.
 Import needs retained, distinct indexed paths: repeated canonical paths still
 refuse `import_index_invalid`, or `import_index_digest_mismatch` when stale bytes
 are encountered first. It does not repair indexes or infer missing rerun markers.
