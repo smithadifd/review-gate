@@ -40,19 +40,18 @@ def refused(r, name, data):
         assert len(lg.events()) == before, "refused document wrote events"
 
 
-@pytest.mark.parametrize("source_key,verdict", [
-    ("settled_from", "approved"), ("adjudicated_from", "unparseable")])
-def test_replacing_record_in_a_deciding_slot_refuses(ledger_rig, source_key, verdict):
+@pytest.mark.parametrize("settle", [False, True])
+def test_replacing_record_in_a_deciding_slot_counts(ledger_rig, settle):
+    from test_ledger_records import adjudicated_chain, settlement_chain
     r = ledger_rig
-    changes = ({"findings": [{"file": "f.py", "line": 1, "description": "Open finding", "cell": "block"}],
-                "open_bugs": 1, "cells": {"block": 1, "harden": 0, "nit": 0}}
-               if verdict == "approved" else {"verdict": verdict, "open_bugs": None})
-    first = write(r, document(r, **changes))
-    write(r, document(r, lane="claude", served_model="claude-opus-x"))
-    write(r, document(r, **{source_key: {"sha256": first.payload["doc_sha256"]}}))
-    with pytest.raises(Refusal) as exc:
-        r.port.receipts(r.subject, ITEM)
-    assert exc.value.name == "receipt_settlement_unsupported", exc.value.line()
+    if settle:
+        _, _, last, other, _ = settlement_chain(r)
+    else:
+        _, last, other = adjudicated_chain(r)
+    result = r.run()
+    assert result.code == 0, result.err
+    assert {e[0] for e in r.port.receipts(r.subject, ITEM)[0]} == {last.id, other.id}
+    assert len(r.merge_calls()) == 1
 
 
 def test_event_fields_come_from_the_document(ledger_rig):
@@ -174,14 +173,23 @@ def test_older_siblings_leave_round_cap_and_carry_usable(ledger_rig, older_head)
     head = "e" * 40 if older_head else r.subject.head
     entry = {"file": "f.py", "line": 1, "description": "Still open", "cell": "block"}
     changes = dict(reviewed_head=head, findings=[entry], open_bugs=1,
-                   cells={"block": 1, "harden": 0, "nit": 0})
-    first = write(r, document(r, **changes))
-    sibling = write(r, document(r, **changes, settled_from={"sha256": first.payload["doc_sha256"]}))
+                   reconcile_base=r.repo.base_oid, cells={"block": 1, "harden": 0, "nit": 0})
+    data = document(r, **changes)
+    first = write(r, data)
+    from test_settlement import settled
+    final = settled(json.loads(data))
+    final["settled_from"]["sha256"] = first.payload["doc_sha256"]
+    sibling = write(r, json.dumps(final).encode())
+    other = write(r, document(r, lane="claude", served_model="claude-opus-x", reviewed_head=head))
+    from dataclasses import replace
+    assert {e[0] for e in r.port.receipts(replace(r.subject, head=head), ITEM)[0]} == {sibling.id, other.id}
     root = "f.py:1@" + hashlib.sha256(b"Still open").hexdigest()[:16]
     write(r, document(r, round=2, prior_receipt={"sha256": sibling.payload["doc_sha256"]},
                       blocks_carried=[dict(entry, line=8, residual_root=root)], open_bugs=1,
                       cells={"block": 1, "harden": 0, "nit": 0}))
-    write(r, document(r, lane="claude", served_model="claude-opus-x"))
+    if older_head:
+        write(r, document(r, lane="claude", served_model="claude-opus-x", round=2,
+                          prior_receipt={"sha256": other.payload["doc_sha256"]}))
     r.port.round_cap(r.subject, ITEM)
     from review_gate.records import waiver_grant_id
     r.grant(waiver_grant_id(r.subject.repo, r.subject.number, first.payload["findings"][0]["id"]))

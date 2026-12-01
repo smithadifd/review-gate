@@ -2,8 +2,8 @@
 
 Receipt authority is the reserved event, except merge harden ids come from its
 verified document through the writer's derivation.
-Settlement-bearing events are unsupported until document-derived settlement
-validation exists. Stage tokens retain event identities and grant elections.
+Verified sibling documents supply settlement authority; their projections bind
+to each event. Stage tokens retain event identities and grant elections.
 """
 from __future__ import annotations
 
@@ -166,33 +166,80 @@ class LedgerRecords:
         return result
 
     def _deciding(self, lg, subject, item, *, verified_documents=None):
-        """The base port rejects supersedes in deciding slots, including reruns.
-
-        Document-validating overrides own sibling acceptance; merely storing a
-        failed-attempt chain grants this port no additional merge authority.
-        """
+        """Validate settlement siblings without granting rerun-chain authority."""
+        from .receipt_document import derive_document, parse_document
+        from .settlement import check_slot
+        if verified_documents is None:
+            verified_documents = {}
         events = self._events(lg, subject, item, verified_documents=verified_documents)
         if not events:
             refuse("receipts_missing", subject.url)
-        newest = {}
+        documents = {e.id: parse_document(verified_documents[e.id]) for e in events}
+        slots = {}
         for event in events:
             p = event.payload
-            slot = (p["lane"], p["round"], p["head"])
-            prior = newest.get(slot)
-            if (prior is None and "supersedes" in p) or (prior is not None and p.get("supersedes") != prior.id):
-                refuse("receipt_supersedes_invalid", str(event.id))
-            newest[slot] = event
+            slots.setdefault((p["lane"], p["round"], p["head"]), []).append(event)
+        history = None
+        historical_documents = {}
+        bound = set()
+
+        def bind(event):
+            if event.id in bound:
+                return
+            derived = derive_document(verified_documents[event.id])
+            fields = dict(derived.fields, base=derived.document.get("base"))
+            findings = [dict(f) for f in fields.get("findings", ())]
+            prior = None
+            if derived.prior is not None:
+                prior = next((e for e in history if e.id == event.payload.get("prior_receipt")
+                              and e.id < event.id and e.payload["doc_sha256"] == derived.prior
+                              and e.payload["lane"] == fields["lane"]
+                              and e.payload["round"] == fields["round"] - 1), None)
+                fields["prior_receipt"] = prior.id if prior is not None else None
+                for position in derived.carried:
+                    findings[position]["carried_from"] = fields["prior_receipt"]
+            if "findings" in fields:
+                fields["findings"] = findings
+            # Compare the normalized projection, not raw runner finding objects.
+            keys = set(fields) | {"served_model", "family", "findings", "open_bugs", "prior_receipt"}
+            actual = {key: event.payload[key] for key in keys if key in event.payload}
+            if (json.dumps(fields, sort_keys=True) != json.dumps(actual, sort_keys=True)
+                    or (derived.prior is not None and prior is None)):
+                refuse("receipt_document_inconsistent", str(event.id))
+            bound.add(event.id)
+
         lanes = {}
-        for event in newest.values():
+        for slot, slot_events in slots.items():
+            slot_events.sort(key=lambda e: e.id)
+            sibling = len(slot_events) > 1 or any(
+                "supersedes" in e.payload
+                or any(key in documents[e.id] for key in
+                       ("settled_from", "adjudicated_from", "reparsed_from", "settle_open"))
+                or documents[e.id].get("fixed_by_delta")
+                or any("settle" in f for key in
+                       ("findings", "blocks_carried", "hardened_carried", "nits_carried", "resolved_carried")
+                       if isinstance(documents[e.id].get(key), list)
+                       for f in documents[e.id].get(key, ()))
+                for e in slot_events)
+            earlier = []
+            earlier_events = []
+            if sibling:
+                if history is None:
+                    history = self._events(lg, subject, item, current=False,
+                                           verified_documents=verified_documents)
+                earlier_events = [e for e in history if e.payload["round"] < slot[1]]
+                for event in earlier_events:
+                    if event.id not in historical_documents:
+                        historical_documents[event.id] = parse_document(verified_documents[event.id])
+                    earlier.append(historical_documents[event.id])
+            # Grammar refusals precede projection binding, retaining their names.
+            event = check_slot(slot_events, documents, earlier)
+            if sibling:
+                for evidence in (*slot_events, *earlier_events):
+                    bind(evidence)
             lane = event.payload["lane"]
             if lane not in lanes or event.payload["round"] > lanes[lane].payload["round"]:
                 lanes[lane] = event
-        deciding_slots = {(e.payload["lane"], e.payload["round"], e.payload["head"])
-                          for e in lanes.values()}
-        for event in events:
-            p = event.payload
-            if (p["lane"], p["round"], p["head"]) in deciding_slots and "supersedes" in p:
-                refuse("receipt_settlement_unsupported", str(event.id))
         for event in lanes.values():
             p = event.payload
             if p["changed_files_sha256"] != subject.files_sha256:
