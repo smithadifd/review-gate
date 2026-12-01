@@ -260,8 +260,9 @@ Invalid rerun chains refuse `receipt_sibling_chain_invalid`; reparse and group
 settlement remain unsupported. Only the final effective event is returned.
 
 Storage and import accept these links, but the base merge port still refuses
-`receipt_settlement_unsupported` for any replacing record in a deciding slot,
-including rerun-only chains. Acceptance requires a document-validating override.
+`receipt_settlement_unsupported` for any slot containing an immediate or inherited
+`rerun_of` source, until the owner elects otherwise. Settlement and adjudication
+chains without reruns decide when their verified documents and projections hold.
 Import needs retained, distinct indexed paths: repeated canonical paths still
 refuse `import_index_invalid`, or `import_index_digest_mismatch` when stale bytes
 are encountered first. It does not repair indexes or infer missing rerun markers.
@@ -426,7 +427,7 @@ under its lock, so a concurrent record of the same bytes reports `already_record
 Exit 2 prints `<refusal name>: <detail>` on standard error, or `record_failed: <Type>` for any
 other error. There are no other exit codes.
 
-Settlement is derived from verified receipt documents. A replacing record in a deciding slot decides when its chain and document hold, and refuses by name otherwise.
+Settlement is derived from verified receipt documents. A replacing record in a deciding slot decides when its chain and document hold, and refuses by name otherwise. Rerun chains remain unsupported by the base merge port until the owner elects otherwise.
 
 ## Residual risks
 

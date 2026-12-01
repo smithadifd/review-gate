@@ -177,6 +177,8 @@ class LedgerRecords:
         documents = {e.id: parse_document(verified_documents[e.id]) for e in events}
         slots = {}
         for event in events:
+            if "rerun_of" in documents[event.id]:
+                refuse("receipt_settlement_unsupported", str(event.id))
             p = event.payload
             slots.setdefault((p["lane"], p["round"], p["head"]), []).append(event)
         history = None
