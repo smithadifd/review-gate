@@ -422,6 +422,6 @@ def check_slot(events, documents, earlier_documents=()):
     for event in events:
         doc = documents[event.id]
         _need("settled_from" in doc or (
-            _same(doc.get("fixed_by_delta", []), [])
+            (doc.get("fixed_by_delta") is None or _same(doc["fixed_by_delta"], []))
             and not any("settle" in entry for entry in _entries(doc, event))), event, "unbound")
     return last
