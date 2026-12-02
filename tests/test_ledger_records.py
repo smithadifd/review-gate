@@ -612,6 +612,55 @@ def test_failed_round_null_list_does_not_block_merge(ledger_rig, verdict, key):
     assert len(r.merge_calls()) == 1
 
 
+@pytest.mark.parametrize("grammar", ["crashed", "adjudicated"])
+def test_null_fixed_by_delta_does_not_block_merge(ledger_rig, grammar):
+    from test_receipt_writer import document, write
+    r = ledger_rig
+    healthy = (
+        r.writer_receipt(),
+        r.writer_receipt(lane="claude", served_model="claude-opus-x"),
+    )
+    source = write(r, document(r, lane="failed", verdict=(
+        "crashed" if grammar == "crashed" else "unparseable"),
+        open_bugs=None, fixed_by_delta=None))
+    if grammar == "adjudicated":
+        write(r, document(r, lane="failed", fixed_by_delta=None,
+                          adjudicated_from={"sha256": source.payload["doc_sha256"]},
+                          adjudicated_by="reviewer",
+                          adjudication_reason="The output confirms approval."))
+    result = r.run()
+    assert result.code == 0, result.err
+    selected = {e[0] for e in r.port.receipts(r.subject, ITEM)[0]}
+    assert {e.id for e in healthy} <= selected
+    assert source.id not in selected
+    assert len(r.merge_calls()) == 1
+
+
+def test_non_null_unbound_fixed_by_delta_still_refuses(ledger_rig):
+    r = ledger_rig
+    r.writer_receipt()
+    r.writer_receipt(lane="claude", served_model="claude-opus-x")
+    failed = r.writer_receipt(lane="failed", verdict="crashed", open_bugs=None,
+                              fixed_by_delta=[{}])
+    result = r.run()
+    assert (result.code, result.reason) == (2, "receipt_settlement_invalid"), result.err
+    assert result.err.strip() == f"receipt_settlement_invalid: {failed.id} unbound"
+    assert r.merge_calls() == []
+
+
+def test_counted_null_blocks_carried_still_refuses(ledger_rig):
+    from test_receipt_writer import document, write
+    r = ledger_rig
+    data = document(r)
+    event = write(r, data)
+    r.writer_receipt(lane="claude", served_model="claude-opus-x")
+    replace_runner_document(r, event, dict(json.loads(data), blocks_carried=None))
+    result = r.run()
+    assert (result.code, result.reason) == (2, "receipt_document_shape"), result.err
+    assert result.err.strip() == "receipt_document_shape: blocks_carried"
+    assert r.merge_calls() == []
+
+
 def test_counted_null_findings_still_refuses(ledger_rig):
     from test_receipt_writer import document, write
     r = ledger_rig

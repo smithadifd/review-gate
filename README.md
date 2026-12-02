@@ -228,7 +228,7 @@ in the attached bytes but do not supply receipt event fields. Use the exact name
 | `served_model` | Required for deciding verdicts; otherwise optional string or null | Actual model reported by the runner, 1–200 characters when non-null. |
 | `family` | Optional string | If present, must equal the family derived from non-null `served_model`: `anthropic`, `openai`, `google`, or `unknown`. Omit it to let the writer derive it. Unknown models do not satisfy a configured second-family requirement. |
 | `severity_rubric` | Required for deciding verdicts; string | Must equal `v2`. |
-| `findings` | Required for deciding verdicts; array | This round's findings, shaped as below. For `crashed`/`unparseable`, omit or give an empty array. |
+| `findings` | Required for deciding verdicts; array | This round's findings, shaped as below. For `crashed`/`unparseable`, omit, give null or give an empty array. |
 | `hardened_carried` | Required for deciding verdicts; array | Unresolved carried hardens; entries must have `cell: "harden"`. Empty at round 1. |
 | `blocks_carried` | Optional array | Carried blocks, each with `cell: "block"`; default `[]`. |
 | `nits_carried` | Optional array | Carried nits, each with `cell: "nit"`; default `[]`. |
@@ -264,6 +264,12 @@ whole decision with `receipt_settlement_unsupported` if any current-head receipt
 contains an immediate or inherited `rerun_of` marker, even outside a deciding
 slot, until the owner elects otherwise. Settlement and adjudication chains without
 reruns decide when their verified documents and projections hold.
+
+For a plain or adjudicated slot, absent or null `fixed_by_delta` means no fixed entries;
+non-null values still require an empty array unless bound by settlement.
+The pure `check_slot` checker does not reject null `findings` or `blocks_carried` by
+itself; merge's `derive_document` check still refuses either on a counted document.
+
 Import needs retained, distinct indexed paths: repeated canonical paths still
 refuse `import_index_invalid`, or `import_index_digest_mismatch` when stale bytes
 are encountered first. It does not repair indexes or infer missing rerun markers.
