@@ -361,6 +361,7 @@ def test_I07_overwritten_canonical_bytes_refuse(ledger_rig):
     "pr-0-sol-r1/review-run.json", "pr-07-sol-r1/review-run.json",
     "pr-+7-sol-r1/review-run.json", "pr--7-sol-r1/review-run.json",
     "pr-seven-sol-r1/review-run.json", "pr-７-sol-r1/review-run.json",
+    "pr-1７-sol-r1/review-run.json",
     "pr-7/review-run.json", "pr-7-sol-r1/nested/review-run.json",
     "pr-7-codex-r1/review-run.json/extra.json",
     "review-run.json", "pr-7-sol-r1/receipt.json",

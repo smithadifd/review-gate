@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Refuse malformed legacy PR receipt paths as `import_path_identity_invalid` and path/document PR disagreements as `import_path_identity_mismatch` before import selection or writes; previously accepted ordinal paths now refuse.
 - Treat null `fixed_by_delta` as absent on plain and adjudicated receipt slots, so a crashed lane does not block two healthy lanes. Malformed non-null settlement evidence and null counted-document findings or carried blocks still refuse; clarify the README's failed-receipt and validation-layer rules.
 - Correct the 0.4.1 rerun entry: a nonfailed predecessor refuses `receipt_rerun_verdict_forbidden`. Indexed import neither repairs repeated paths nor infers missing paths or rerun markers.
 - Correct the 0.4.1 merge-port scope and README: any current-head receipt containing immediate or inherited `rerun_of` provenance refuses the whole decision with `receipt_settlement_unsupported`, even outside a deciding slot. Verified settlement and adjudication chains without reruns continue to decide.
