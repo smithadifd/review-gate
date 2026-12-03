@@ -11,7 +11,7 @@ from rig import key, ok
 from review_gate.grammar import parse_import_args
 from review_gate.receipt_import import run
 from review_gate.refusal import Refusal
-from test_receipt_import import events, store
+from test_receipt_import import events, receipt_path, store
 from test_receipt_runner_documents import (follow_ups, other_lane, shape_block_and_harden,
                                            shape_second_hop, shape_two_origins, waivers)
 from test_receipt_writer import document, write
@@ -214,7 +214,7 @@ def test_import_refuses_entries_on_one_root_with_two_origins_before_writing(ledg
 def test_import_reads_only_regular_single_link_files(ledger_rig, kind):
     r = ledger_rig
     directory = store(r, [document(r)])
-    receipt = directory / "0" / "review-run.json"
+    receipt = receipt_path(directory)
     if kind == "hard_link":
         os.link(receipt, directory / "second-name.json")
     else:

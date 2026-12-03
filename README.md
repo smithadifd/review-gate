@@ -273,6 +273,7 @@ itself; merge's `derive_document` check still refuses either on a counted docume
 Import needs retained, distinct indexed paths: repeated canonical paths still
 refuse `import_index_invalid`, or `import_index_digest_mismatch` when stale bytes
 are encountered first. It does not repair indexes or infer missing rerun markers.
+PR receipt paths must be `pr-<positive canonical ASCII decimal>-*/review-run.json`: malformed namespaces refuse `import_path_identity_invalid`, and path/document PR disagreements refuse `import_path_identity_mismatch` before selection or writes; ordinal paths are no longer accepted.
 
 For deciding verdicts, entries of `findings`, `hardened_carried`, `blocks_carried` and
 `nits_carried` use this shape:
