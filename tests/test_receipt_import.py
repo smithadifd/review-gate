@@ -12,19 +12,26 @@ from test_receipt_writer import document
 from review_gate.receipt_import import run
 
 
-def store(r, documents):
+def store(r, documents, *, paths=None):
     directory = r.db.parent / "receipt-store"
     directory.mkdir(mode=0o700, exist_ok=True)
     lines = []
     for n, data in enumerate(documents):
         doc = json.loads(data)
-        folder = directory / str(n)
-        folder.mkdir(exist_ok=True)
-        (folder / "review-run.json").write_bytes(data)
-        lines.append("\t".join([hashlib.sha256(data).hexdigest(), f"{n}/review-run.json",
+        target = (f"pr-{doc['pr']}" if doc["pr"] is not None else "diff-design")
+        relative = (paths[n] if paths is not None else
+                    f"{target}-{doc['lane']}-r{doc['round']}-fixture-{n}/review-run.json")
+        receipt = directory / relative
+        receipt.parent.mkdir(parents=True, exist_ok=True)
+        receipt.write_bytes(data)
+        lines.append("\t".join([hashlib.sha256(data).hexdigest(), relative,
                                doc["reviewed_head"], doc["lane"], str(doc["round"]), str(doc["pr"]), "-"]))
     (directory / "review-run.index").write_text("\n".join(reversed(lines)) + "\n")
     return directory
+
+
+def receipt_path(directory):
+    return directory / (directory / "review-run.index").read_text().splitlines()[0].split("\t")[1]
 
 
 def invoke(r, directory, *, resolved=True, heads=None):
@@ -67,7 +74,7 @@ def test_import_keeps_bytes_as_stored_and_retries_without_events(ledger_rig):
 def test_import_stops_when_a_file_differs_from_its_index_line(ledger_rig):
     r = ledger_rig
     directory = store(r, [document(r)])
-    (directory / "0" / "review-run.json").write_bytes(document(r, verdict="changes_requested"))
+    receipt_path(directory).write_bytes(document(r, verdict="changes_requested"))
     before = len(events(r))
     code, out, err = invoke(r, directory)
     assert code == 2 and err.startswith("import_index_digest_mismatch:"), err
@@ -77,7 +84,7 @@ def test_import_stops_when_a_file_differs_from_its_index_line(ledger_rig):
 def test_import_does_not_follow_receipt_links(ledger_rig):
     r = ledger_rig
     directory = store(r, [document(r)])
-    original = directory / "0" / "review-run.json"
+    original = receipt_path(directory)
     original.rename(directory / "data.json")
     original.symlink_to(directory / "data.json")
     before = len(events(r))
@@ -230,7 +237,7 @@ def test_import_changed_file_after_success_writes_nothing(ledger_rig):
     r = ledger_rig
     directory = store(r, [document(r)])
     assert invoke(r, directory)[0] == 0
-    (directory / "0" / "review-run.json").write_bytes(document(r, result_path="different"))
+    receipt_path(directory).write_bytes(document(r, result_path="different"))
     before = len(events(r))
     code, out, err = invoke(r, directory)
     assert code == 2 and err.startswith("import_index_digest_mismatch:"), err
@@ -341,8 +348,79 @@ def test_I06_repeated_canonical_path_is_not_repaired(ledger_rig):
 def test_I07_overwritten_canonical_bytes_refuse(ledger_rig):
     r = ledger_rig
     directory = store(r, [document(r)])
-    (directory / "0" / "review-run.json").write_bytes(document(r, result_path="overwritten"))
+    receipt_path(directory).write_bytes(document(r, result_path="overwritten"))
     before = events(r)
     code, _, err = invoke(r, directory)
     assert code == 2 and err.startswith("import_index_digest_mismatch:"), err
     assert events(r) == before, "stale index changed receipts or attachments"
+
+
+@pytest.mark.parametrize("number", [7, 8])
+@pytest.mark.parametrize("relative", [
+    "0/review-run.json", "PR-7-sol-r1/review-run.json",
+    "pr-0-sol-r1/review-run.json", "pr-07-sol-r1/review-run.json",
+    "pr-+7-sol-r1/review-run.json", "pr--7-sol-r1/review-run.json",
+    "pr-seven-sol-r1/review-run.json", "pr-７-sol-r1/review-run.json",
+    "pr-7/review-run.json", "pr-7-sol-r1/nested/review-run.json",
+    "pr-7-codex-r1/review-run.json/extra.json",
+    "review-run.json", "pr-7-sol-r1/receipt.json",
+])
+def test_import_refuses_invalid_path_namespace_before_selection(ledger_rig, relative, number):
+    r = ledger_rig
+    directory = store(r, [document(r), document(r, pr=number, lane="codex")],
+                      paths=["pr-7-subject-r1/review-run.json", relative])
+    before = events(r)
+    code, _, err = invoke(r, directory)
+    assert code == 2 and err.startswith("import_path_identity_invalid:"), (
+        f"expected import_path_identity_invalid, got code={code}, err={err!r}")
+    assert events(r) == before, "namespace refusal changed receipts or attachments"
+
+
+@pytest.mark.parametrize("number,path_number", [(7, 8), (8, 7), (8, 9)])
+def test_import_path_must_match_document_even_when_foreign(ledger_rig, number, path_number):
+    r = ledger_rig
+    directory = store(r, [document(r), document(r, pr=number, lane="codex")],
+                      paths=["pr-7-sol-r1/review-run.json",
+                             f"pr-{path_number}-codex-r1/review-run.json"])
+    # Visit the valid subject first: a later refusal must leave even it unwritten.
+    index = directory / "review-run.index"
+    index.write_text("\n".join(reversed(index.read_text().splitlines())) + "\n")
+    before = events(r)
+    code, _, err = invoke(r, directory)
+    assert code == 2 and err.startswith("import_path_identity_mismatch:"), (
+        f"expected import_path_identity_mismatch, got code={code}, err={err!r}")
+    assert events(r) == before, "misfiled receipt changed receipts or attachments"
+
+
+@pytest.mark.parametrize("suffix", ["", "-adjudicated", "-settled", "-reparsed"])
+def test_import_path_does_not_bind_lane_or_suffix(ledger_rig, suffix):
+    r = ledger_rig
+    data = document(r, lane="codex")
+    directory = store(r, [data], paths=[f"pr-7-sol-r1{suffix}/review-run.json"])
+    code, _, err = invoke(r, directory)
+    assert code == 0, err
+    receipt = next(e for e in events(r) if e.kind == "review.receipt")
+    assert receipt.payload["lane"] == "codex"
+    from test_receipt_writer import assert_inline
+    assert_inline(r, receipt, data)
+
+
+def test_cli_import_refuses_foreign_misfiling_without_writes(ledger_rig, monkeypatch, capsys):
+    from review_gate import cli
+    r = ledger_rig
+    directory = store(r, [document(r), document(r, lane="codex", pr=8)],
+                      paths=["pr-7-sol-r1/review-run.json", "pr-7-codex-r1/review-run.json"])
+    routes = r.repo.routes()
+    routes[key(["api", f"repos/{r.repo.slug}/compare/main...{r.subject.head}"])] = [
+        ok({"merge_base_commit": {"sha": r.repo.base_oid}})]
+    r.fake.set_routes(routes)
+    monkeypatch.setenv("LEDGER_DB", str(r.db))
+    monkeypatch.setattr(cli, "LedgerRecords", lambda database: r.port)
+    monkeypatch.setattr(cli, "GhTransport", lambda executable: r.fake.transport())
+    monkeypatch.setattr(cli.StoreCheck, "shipped", lambda: r.store.check)
+    before = events(r)
+    code = cli.main(["import", "--store", str(directory), "--pr", r.repo.url])
+    output = capsys.readouterr()
+    assert code == 2 and output.err.startswith("import_path_identity_mismatch:"), (
+        f"expected import_path_identity_mismatch, got code={code}, err={output.err!r}")
+    assert events(r) == before, "CLI refusal changed receipts or attachments"

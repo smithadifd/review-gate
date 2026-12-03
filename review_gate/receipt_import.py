@@ -1,9 +1,10 @@
-"""Import only indexed document bytes after checking the whole pull request."""
+"""Import indexed bytes only after binding each PR path to its document and checking the whole store."""
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import re
 import stat
 from types import SimpleNamespace
 
@@ -13,6 +14,9 @@ from .ledger_runtime import ledger_module
 from .receipt_document import DIGEST, derive_document, parse_document
 from .receipt_writer import admitted_writer, append_receipt, prepare_receipt
 from .refusal import Refusal, refuse
+
+
+PR_DIRECTORY = re.compile(r"pr-([1-9][0-9]*)-")
 
 
 def _read_file(root, relative):
@@ -68,6 +72,13 @@ def _documents(directory, pr, store_check):
                 refuse("receipt_document_shape", "pull request identity")
             if str(doc["pr"]) != number:
                 refuse("import_index_identity_mismatch", "index number differs from document")
+            parts = path.split("/")
+            namespace = (PR_DIRECTORY.match(parts[0])
+                         if len(parts) == 2 and parts[1] == "review-run.json" else None)
+            if namespace is None:
+                refuse("import_path_identity_invalid", "expected pr-<positive decimal>-*/review-run.json")
+            if namespace.group(1) != str(doc["pr"]):
+                refuse("import_path_identity_mismatch", "path number differs from document")
             if (doc["pr_repo"].casefold(), doc["pr"]) != (pr.key, pr.number):
                 continue
             derived = derive_document(data)
