@@ -1,11 +1,9 @@
 """review-gate: a head-pinned merge command that reads review records and live GitHub state.
 
-The merge command runs the stages of ``review_gate.gate.STAGE_ORDER`` in that
-order and refuses by name at the first one that does not pass. This release
-carries the stages that need no ledger (store, state reads, CI, main green,
-recheck and the write-ahead shape) and leaves stages 3 to 7 as calls on the
-records port. The shipped records port is unfilled: every call on it refuses
-``records_unavailable``, so this release never merges anything.
+The library merge entry runs ``review_gate.gate.STAGE_ORDER`` and refuses by
+name at the first failed stage. Policy-bound callers supply the records,
+transport and store boundaries. Bare CLI merge is retired globally; check,
+recovery, receipt import/recording and item resolution keep their semantics.
 """
 
-__version__ = "0.4.2"
+__version__ = "0.5.0"

@@ -129,20 +129,6 @@ def test_supplied_grant_is_rechecked_against_live_records(rig, live_event, reaso
     assert len(rig.merge_calls()) == (0 if reason else 1)
 
 
-@pytest.mark.parametrize("argv", [
-    ["merge"], ["land"], [],
-    ["merge", "https://github.com/octo/widget/pull/7", "a" * 40, "--items", "it-1"],
-])
-def test_cli_never_forwards_ci_stage(monkeypatch, argv):
-    monkeypatch.delenv("LEDGER_DB", raising=False)
-    spy = Mock(return_value=19)
-    monkeypatch.setattr(cli, "run", spy)
-    assert cli.main(argv) == 19
-    spy.assert_called_once()
-    assert spy.call_args.args == (argv,)
-    assert "ci_stage" not in spy.call_args.kwargs
-
-
 @pytest.mark.parametrize("extra", [
     ["--ci-stage=x"], ["--ci-stage", "x"], ["--CI-stage=x"], ["--ci-stage="],
 ])

@@ -947,13 +947,15 @@ def test_checkout_local_ledger_never_executes(ledger_rig, tmp_path):
     (checkout / "ledger").mkdir(parents=True)
     marker = tmp_path / "imported"
     (checkout / "ledger" / "__init__.py").write_text(f"open({str(marker)!r}, 'w').write('executed')\nraise RuntimeError('local ledger')\n")
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(Path(__file__).resolve().parents[1]), str(r.plugin)]),
-               LEDGER_DB=str(r.db), PYTHONDONTWRITEBYTECODE="1")
-    done = subprocess.run([sys.executable, "-m", "review_gate", *r.repo.argv()],
-                          cwd=checkout, env=env, capture_output=True, text=True)
+    from test_arguments import runtime_probe
+    done = runtime_probe(checkout, r.plugin)
     assert not marker.exists(), "checkout-local ledger code executed"
     assert done.returncode == 2
     assert done.stderr.startswith("receipt_store_in_temp_root:"), done.stderr
+    admitted = runtime_probe(checkout, r.plugin, check=r.plugin_check)
+    assert not marker.exists(), "checkout-local ledger code executed"
+    assert admitted.returncode == 0, admitted.stderr
+    assert admitted.stdout == str(r.plugin / "ledger" / "__init__.py") + "\n"
 
 
 def test_database_in_git_tree_is_rejected_before_open(ledger_rig):

@@ -1,8 +1,8 @@
 # review-gate
 
-A head-pinned merge command for GitHub pull requests. It merges a pull request only at the exact
-head it is given, only when every stage below passes on review records and live GitHub reads, and
-it never reads the pull request body as an input.
+A head-pinned merge library and companion commands for GitHub pull requests. The library merges
+only at the exact head it is given, only when every stage below passes on review records and
+live GitHub reads. It never reads the pull request body as an input.
 
 ## Install
 
@@ -19,8 +19,16 @@ versions are exactly `0.6.1`, `0.6.2`, `0.6.3` and `0.7.0`. The manifest's versi
 them, and the imported ledger package must report the same version as the manifest; any other
 version, a range or a prefix refuses `ledger_version_unsupported`.
 
-**Status: ledger-backed merges and recovery.** Set `LEDGER_DB` to an absolute database file;
-unset or empty refuses `records_unavailable`, and a relative spelling refuses `ledger_db_relative`.
+**Status: bare CLI merge retired globally in the unreleased 0.5.0.** The install command above
+still names the latest published release. Valid `review-gate merge`, `python3 -m review_gate merge`
+and direct `review_gate.cli.main` merge calls now refuse `cli_merge_requires_policy_entry`,
+exit 2, with empty stdout and one stderr line, before records, transport or store construction.
+Malformed argv keeps its existing grammar refusals. No environment, cwd or target repository
+confers authority. Use a policy-bound library entry; the `gate.run` API is unchanged.
+
+Non-merge verbs keep their existing semantics and eager dependency construction order.
+For those verbs, set `LEDGER_DB` to an absolute database file; unset or empty refuses
+`records_unavailable`, and a relative spelling refuses `ledger_db_relative`.
 The variable names a file, never policy. The runtime loads ledger (one of the accepted ledger-hooks versions, above) from the ledger-hooks
 plugin root on `PYTHONPATH`, not from a checkout-local `ledger/` or a vendored copy. The plugin
 root is an absolute `PYTHONPATH` entry (or its `plugins/ledger-hooks`), never the current directory
@@ -31,6 +39,7 @@ read stages use fresh read-only connections. Receipt writing and indexed-store i
 ## Usage
 
 ```sh
+# Retired: valid merge arguments produce cli_merge_requires_policy_entry, exit 2.
 review-gate merge <PR URL> <full head sha> --items ID[,ID...] [--remediation=JOB[,JOB...]]
 python3 -m review_gate merge ...
 review-gate check <PR URL> <full head sha> --items ID[,ID...] [--remediation=JOB[,JOB...]]
@@ -52,9 +61,15 @@ review-gate item --pr <PR URL> [--lookup]
 Anything outside this grammar refuses by name before any read.
 
 `check` runs merge's stages 0 to 10, prints `would-merge` or the refusal, writes nothing,
-and merges nothing. A pass is not a promise: state can move between `check` and `merge`,
-and `merge` decides again from stage 0. Concurrent GitHub and ledger writers remain visible
-to the recheck; a stopped or repeated `check` leaves no intent or other ledger event to recover.
+and merges nothing. This is a generic diagnostic, not toolkit-policy approval. A pass is not
+a promise: state can move before a policy-bound library merge, which decides again from stage 0.
+Concurrent GitHub and ledger writers remain visible to the recheck; a stopped or repeated
+`check` leaves no intent or other ledger event to recover.
+
+This retirement closes only the bare CLI dispatch. `gate.run` with raw `LedgerRecords` stays
+one `python -c` away. Bare `recover` still writes finish/close records without the toolkit
+pending-note protocol; that residual is tracked separately, not fixed here. No sole-shell
+enforcement is claimed before the official toolkit pin/tree integration.
 
 ### Find or create the pull request's item
 
@@ -89,10 +104,10 @@ store-level uniqueness remains follow-up `LEDGER-PR-LINK-UNIQUE1`.
 
 | Exit | Meaning | Output |
 |---|---|---|
-| 0 | merged and recorded | one stdout line: `merged <URL> head=<sha> merge_commit=<oid>` |
+| 0 | library merge completed and recorded | one stdout line: `merged <URL> head=<sha> merge_commit=<oid>` |
 | 0 | check passed stages 0 to 10; nothing written or merged | one stdout line: `would-merge <URL> head=<sha>` |
 | 2 | refused; nothing merged | one stderr line that starts with the refusal's name: `<name>: <detail>` |
-| 4 | a merge call was made and its outcome is not confirmed in the records | one stderr line: `merge_unconfirmed: ...` or `merge_finish_unrecorded: ...` |
+| 4 | a library merge call was made and its outcome is not confirmed in the records | one stderr line: `merge_unconfirmed: ...` or `merge_finish_unrecorded: ...` |
 
 An error that escapes a stage is a named refusal (`internal_error`), never a traceback.
 `check` exits only 0 (would merge) or 2 (refused, including internal errors), never 4.
@@ -100,7 +115,8 @@ Each `gh` process has a 60-second deadline; a stalled process refuses `gh_timeou
 
 ## The stages
 
-They run in this order, and the first refusal stops the run.
+The library merge runs these stages in order; the first refusal stops the run.
+Bare CLI merge stops after argument validation, before stage 1.
 
 | # | Stage | What it requires |
 |---|---|---|

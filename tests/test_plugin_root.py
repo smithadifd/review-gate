@@ -5,22 +5,18 @@ a candidate root runs before it passes.
 """
 import importlib.util
 import json
-import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 
 import pytest
 
 from ledger_rig import installed_version, plugin_check_for
-from rig import Repo, make_store, write_roots
+from rig import make_store, write_roots
 from test_ledger_records import refused
 from review_gate.ledger_runtime import load_ledger
 from review_gate.refusal import Refusal
 from review_gate.store import StoreCheck
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 def plant(directory, marker):
@@ -49,20 +45,22 @@ def refused_root(name, check, plugin):
     assert exc.value.detail.startswith(f"ledger-hooks plugin root {plugin} "), exc.value.line()
 
 
-def test_planted_plugin_in_working_directory_never_executes(tmp_path):
-    # The review's probe: python3 -m review_gate puts the working directory at sys.path[0],
-    # with the real plugin on PYTHONPATH. No session fixture: this runs the shipped command only.
-    plugin = copy_plugin(tmp_path / "plugin")
+def test_planted_plugin_in_working_directory_never_executes(ledger_rig, tmp_path):
+    from test_arguments import runtime_probe
+    r = ledger_rig
     marker = tmp_path / "planted-ran"
     probe = plant(tmp_path / "probe", marker)
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT), str(plugin)]),
-               LEDGER_DB=str(tmp_path / "store" / "ledger.db"), PYTHONDONTWRITEBYTECODE="1")
-    done = subprocess.run([sys.executable, "-m", "review_gate", *Repo().argv()],
-                          cwd=probe, env=env, capture_output=True, text=True)
+    # Retain shipped-store refusal and independently reach an admitted import.
+    done = runtime_probe(probe, r.plugin)
     assert not marker.exists(), "a plugin planted in the working directory executed"
     assert done.returncode == 2, done.stderr
-    # The real plugin root sits under the platform temp root here, so it refuses by name first.
-    assert done.stderr.startswith(f"receipt_store_in_temp_root: ledger-hooks plugin root {plugin} "), done.stderr
+    assert done.stderr.startswith(
+        f"receipt_store_in_temp_root: ledger-hooks plugin root {r.plugin} "), done.stderr
+    check = plugin_check_for(r.plugin_check, probe, r.plugin)
+    admitted = runtime_probe(probe, r.plugin, check=check)
+    assert not marker.exists(), "a plugin planted in the working directory executed"
+    assert admitted.returncode == 0, admitted.stderr
+    assert admitted.stdout == str(r.plugin / "ledger" / "__init__.py") + "\n"
 
 
 @pytest.mark.parametrize("layout", ["root", "plugins", "nested"])
