@@ -123,17 +123,6 @@ def test_check_accepts_merge_remediation_grammar(rig):
     assert parse_check_args(["check", *argv[1:]]) == parse_merge_args(argv)
 
 
-@pytest.mark.parametrize("verb,entry", [("check", "check"), ("merge", "run")])
-def test_cli_dispatches_without_exposing_library_stage(rig, monkeypatch, verb, entry):
-    monkeypatch.delenv("LEDGER_DB", raising=False)
-    spy = Mock(return_value=0)
-    monkeypatch.setattr(cli, entry, spy, raising=False)
-    argv = [verb, *rig.repo.argv()[1:]]
-    assert cli.main(argv) == 0
-    assert spy.call_args.args == (argv,)
-    assert set(spy.call_args.kwargs) == {"records", "gh", "store_check", "out", "err"}
-
-
 def test_cli_without_database_refuses_check(rig, monkeypatch, capsys):
     monkeypatch.delenv("LEDGER_DB", raising=False)
     assert cli.main(["check", *rig.repo.argv()[1:]]) == 2

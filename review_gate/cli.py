@@ -7,8 +7,9 @@
     review-gate record < one-document.json
     review-gate item --pr <PR URL> [--lookup]
 
-LEDGER_DB names an absolute database file. Unset or empty refuses
-``records_unavailable``; a nonempty value selects the ledger-backed port.
+Valid bare merges refuse before dependency construction; use a policy-bound
+library entry. For other verbs LEDGER_DB names an absolute database file;
+unset or empty refuses ``records_unavailable``.
 The recovery verb records an already completed merge and never merges. The record verb
 takes no argument: it reads one receipt document (at most 65536 bytes) from standard input.
 """
@@ -18,7 +19,9 @@ import os
 import shutil
 import sys
 
-from .gate import check, run
+from .gate import check
+from .grammar import parse_merge_args
+from .refusal import Refusal
 from .gh import GhTransport
 from .records import UnfilledRecords
 from .ledger_records import LedgerRecords
@@ -35,7 +38,22 @@ def main(argv=None) -> int:
               import_receipts if argv and argv[0] == "import" else
               record_receipt if argv and argv[0] == "record" else
               check if argv and argv[0] == "check" else
-              recover if argv and argv[0] == "recover" else run)
+              recover if argv and argv[0] == "recover" else None)
+    if runner is None:
+        try:
+            parse_merge_args(argv)
+        except Refusal as refusal:
+            sys.stderr.write(refusal.line() + "\n")
+            return 2
+        except Exception as exc:
+            detail = " ".join(f"{type(exc).__name__}: {exc}".split())[:300]
+            sys.stderr.write(f"internal_error: stage arguments: {detail}\n")
+            return 2
+        sys.stderr.write(Refusal(
+            "cli_merge_requires_policy_entry",
+            "bare merge is retired; use a policy-bound library entry",
+        ).line() + "\n")
+        return 2
     database = os.environ.get("LEDGER_DB")
     return runner(
         argv,

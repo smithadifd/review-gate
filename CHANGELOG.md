@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 — 2026-12-04 (unreleased)
 
+- Deliberately retire bare CLI merge globally: valid console, module and direct-main merge calls refuse `cli_merge_requires_policy_entry`, exit 2 with empty stdout, before records, transport or store construction. Existing malformed-argument refusals remain, including bounded arguments-stage internal errors.
+- Preserve the library API and non-merge command semantics and construction order. `check` remains a generic diagnostic, not toolkit-policy approval. Runtime security witnesses still exercise admitted plugin imports instead of the retired CLI.
+- Residuals: `gate.run` with raw `LedgerRecords` stays one `python -c` away; bare `recover` still writes finish/close records without toolkit pending notes (tracked separately). No sole-shell enforcement is claimed before the official toolkit pin/tree integration.
 - Refuse malformed legacy PR receipt paths as `import_path_identity_invalid` and path/document PR disagreements as `import_path_identity_mismatch` before import selection or writes; previously accepted ordinal paths now refuse.
 - Treat null `fixed_by_delta` as absent on plain and adjudicated receipt slots, so a crashed lane does not block two healthy lanes. Malformed non-null settlement evidence and null counted-document findings or carried blocks still refuse; clarify the README's failed-receipt and validation-layer rules.
 - Correct the 0.4.1 rerun entry: a nonfailed predecessor refuses `receipt_rerun_verdict_forbidden`. Indexed import neither repairs repeated paths nor infers missing paths or rerun markers.
