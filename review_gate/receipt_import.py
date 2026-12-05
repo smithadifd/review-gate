@@ -13,6 +13,7 @@ from .grammar import parse_import_args
 from .ledger_runtime import ledger_module
 from .receipt_document import DIGEST, derive_document, parse_document
 from .receipt_writer import admitted_writer, append_receipt, prepare_receipt
+from .records import Subject
 from .refusal import Refusal, refuse
 
 
@@ -136,20 +137,33 @@ def run(argv, *, records, gh, store_check, out, err):
                 head = derived.fields["head"]
                 if head not in bases:
                     bases[head] = import_base(gh, args.pr, head, state["baseRefName"])
+            verified = {}
+            subject = Subject(args.pr.url, args.pr.key, args.pr.number, state["headRefOid"],
+                              "", "", (item,))
+            # Keep exact-record skips untouched; only new provenance needs evidence.
+            if pending:
+                events = records._events(lg, subject, item, current=False,
+                                         verified_documents=verified)
+            preview_documents = dict(verified)
             projected = list(events)
             for digest, data, derived in pending:
                 fields = prepare_receipt(derived, data, projected, base=bases[derived.fields["head"]],
-                                         imported_from={"store": args.store, "sha256": digest})
+                                         imported_from={"store": args.store, "sha256": digest},
+                                         verified_documents=preview_documents)
                 if ledger_module("credscan").scan(json.dumps(fields).encode()):
                     refuse("receipt_credential_shape", "an imported field holds a credential shape")
                 synthetic = dict(fields, doc_sha256=digest)
-                projected.append(SimpleNamespace(id=max((e.id for e in projected), default=0) + 1, payload=synthetic))
+                preview = SimpleNamespace(id=max((e.id for e in projected), default=0) + 1, payload=synthetic)
+                projected.append(preview)
+                preview_documents[preview.id] = data
             written = 0
             try:
                 for digest, data, derived in pending:
-                    events = lg.events(item_id=item, kind="review.receipt")
+                    events = records._events(lg, subject, item, current=False,
+                                             verified_documents=verified)
                     fields = prepare_receipt(derived, data, events, base=bases[derived.fields["head"]],
-                                             imported_from={"store": args.store, "sha256": digest})
+                                             imported_from={"store": args.store, "sha256": digest},
+                                             verified_documents=verified)
                     append_receipt(lg, item, fields, data)
                     written += 1
                 readback = {slot[3] for slot in _recorded(lg.events(item_id=item, kind="review.receipt"), args.pr)}

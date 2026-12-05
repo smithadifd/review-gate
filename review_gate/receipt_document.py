@@ -128,6 +128,9 @@ class DerivedReceipt:
     source: str | None
     adjudicated: str | None = None
     harden_ids: frozenset[str] = frozenset()
+    # Raw requests survive merging: fixed-source eligibility needs full root text
+    # and list ownership, neither of which is present in the ledger projection.
+    carried_requests: tuple = ()
 
 
 def derive_document(data):
@@ -188,6 +191,7 @@ def derive_document(data):
         resolved = {_located_key(fixed) for fixed in doc.get("resolved_carried", [])} - {None}
         own = dict.fromkeys(CELLS, 0)
         merged = {}
+        requests = {}
         for key in ("findings", "hardened_carried", "blocks_carried", "nits_carried"):
             listed = set()
             for entry in doc.get(key, []):
@@ -203,6 +207,7 @@ def derive_document(data):
                 if key == "findings":
                     own[cell] += 1
                 ident = finding_id(entry)
+                requests.setdefault(ident, []).append((key, entry))
                 if listed_cell == "harden":
                     harden_ids.add(ident)
                 if ident in listed:
@@ -244,4 +249,5 @@ def derive_document(data):
     else:
         _shape(doc.get("open_bugs") is None and not doc.get("findings"), "failed verdict counts")
     return DerivedReceipt(doc, fields, tuple(carried), prior, source_kind, source,
-                          adjudicated, frozenset(harden_ids))
+                          adjudicated, frozenset(harden_ids),
+                          tuple(tuple(requests[f["id"]]) for f in fields.get("findings", ())))
