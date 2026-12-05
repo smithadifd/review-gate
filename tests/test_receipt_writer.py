@@ -1011,6 +1011,43 @@ def test_two_fixed_entries_on_one_root_with_distinct_toolkit_ids_are_valid(ledge
         assert_inline(r, event, data)
 
 
+
+@pytest.mark.parametrize("publication", ["native", "import"])
+def test_crossed_identity_and_root_is_not_one_fixed_witness(ledger_rig, publication):
+    """A settlement of two roots must not bind a re-raise that names one id and the other root."""
+    from test_receipt_import import events, invoke, store
+    from test_receipt_runner_documents import cells, entry, root
+    from test_settlement import settled
+    r = ledger_rig
+    origin = entry("Synthetic bound check", "block", path="sample.py", line=10, evidence="probed")
+    other = entry("Other fixed block", "block", path="other.py", line=20, evidence="probed")
+    first = document(r, reviewed_head="b" * 40, findings=[origin, other],
+                     cells=cells(block=2), open_bugs=2)
+    source = document(r, round=2, prior_receipt={"sha256": hashlib.sha256(first).hexdigest()},
+                      blocks_carried=[origin, other], reconcile_base="b" * 40,
+                      cells=cells(block=2), open_bugs=2)
+    prior = settled(json.loads(source))
+    prior["settled_from"]["sha256"] = hashlib.sha256(source).hexdigest()
+    prior_data = json.dumps(prior).encode()
+    for data in (first, source, prior_data):
+        write(r, data)
+    crossed = dict(file="moved.py", line=19, description="Synthetic regression", cell="block",
+                   residual_of=root(origin["file"], origin["line"], origin["description"]),
+                   residual_root=root(other["file"], other["line"], other["description"]))
+    data = document(r, round=3, prior_receipt={"sha256": hashlib.sha256(prior_data).hexdigest()},
+                    findings=[crossed], cells=cells(block=1), open_bugs=1)
+    before = events(r)
+    expected = "receipt_carried_root_missing: fixed root must have exactly one witness"
+    if publication == "native":
+        with pytest.raises(Refusal) as exc:
+            write(r, data)
+        assert exc.value.line() == expected
+    else:
+        code, _, err = invoke(r, store(r, [data]), heads=[r.subject.head])
+        assert (code, err) == (2, expected + "\n"), err
+    assert events(r) == before, "crossed witness refusal appended evidence"
+
+
 def publication_refusal(r, publication, data, expected):
     """The whole public diagnostic, and no document or receipt append."""
     from test_receipt_import import events, invoke, store
@@ -1378,3 +1415,49 @@ def test_two_active_nits_share_one_origin_without_fixed_witness(ledger_rig, publ
     assert [e.id for e in history] == [second.id, first.id]
     for event, data in zip(written, documents):
         assert_inline(r, event, data)
+
+@pytest.mark.parametrize("publication", ["native", "import"])
+def test_planted_forward_carry_reaches_nondecreasing_walk_cache(ledger_rig, publication):
+    """S26: a planted forward edge reaches bind only through the walk cache.
+
+    Three rounds of one carried block are written normally. The middle receipt's
+    stored carried_from is then pointed at the third, and the third's carried_from
+    is removed. A new carried publication whose prior is that middle receipt fills
+    the unbounded walk cache with the forward edge; bind reuses the cache and must
+    refuse before appending.
+    """
+    from test_ledger_records import corrupt_event
+    from test_receipt_import import events, invoke, store
+    from test_receipt_runner_documents import cells, entry, moved
+    r = ledger_rig
+    bug = entry("Walk cache block", "block")
+    first_data = document(r, findings=[bug], cells=cells(block=1), open_bugs=1)
+    second_data = document(r, round=2,
+                           prior_receipt={"sha256": hashlib.sha256(first_data).hexdigest()},
+                           blocks_carried=[moved(bug, "block", 2)], cells=cells(block=1), open_bugs=1)
+    third_data = document(r, round=3,
+                          prior_receipt={"sha256": hashlib.sha256(second_data).hexdigest()},
+                          blocks_carried=[moved(bug, "block", 3)], cells=cells(block=1), open_bugs=1)
+    first, second, third = [write(r, data) for data in (first_data, second_data, third_data)]
+    assert second.payload["findings"][0]["carried_from"] == first.id
+    assert third.payload["findings"][0]["carried_from"] == second.id
+    middle = dict(second.payload)
+    middle["findings"] = [dict(finding, carried_from=third.id) for finding in middle["findings"]]
+    corrupt_event(r, second.id, payload=middle)
+    tail = dict(third.payload)
+    tail["findings"] = [{key: value for key, value in finding.items() if key != "carried_from"}
+                        for finding in tail["findings"]]
+    corrupt_event(r, third.id, payload=tail)
+    data = document(r, round=3, reviewed_head="c" * 40,
+                    prior_receipt={"sha256": second.payload["doc_sha256"]},
+                    blocks_carried=[moved(bug, "block", 4)], cells=cells(block=1), open_bugs=1)
+    before = events(r)
+    expected = "receipt_carried_root_missing: nondecreasing receipt dependency"
+    if publication == "native":
+        with pytest.raises(Refusal) as exc:
+            write(r, data)
+        assert exc.value.line() == expected
+    else:
+        code, _, err = invoke(r, store(r, [data]), heads=["c" * 40])
+        assert (code, err) == (2, expected + "\n")
+    assert events(r) == before, "walk-cache refusal appended evidence"
