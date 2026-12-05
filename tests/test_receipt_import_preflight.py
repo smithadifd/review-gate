@@ -176,8 +176,7 @@ def test_import_refuses_a_carried_entry_whose_prior_lacks_its_root_before_writin
     refused_before_writing(r, directory, "receipt_carried_root_missing")
 
 
-# Several entries on one root: the importer checks the first hop, and every receipt it
-# writes reads through the merge ports under the origin.
+# Every carried finding is fully walked during preflight, before any append.
 
 def sol_receipts(r):
     return [e for e in receipts(r) if e.payload["lane"] == "sol"]
@@ -194,7 +193,7 @@ def test_import_of_a_block_and_a_harden_on_one_root_merges_under_the_origin(ledg
 
 
 def test_import_of_several_entries_one_round_behind_the_prior_merges(ledger_rig):
-    """The newest round's prior holds one entry on the root, so only the merge port meets the two."""
+    """The newest round's single-entry prior still walks every deeper branch."""
     r = ledger_rig
     code, out, err = run_import(r, str(store(r, shape_second_hop(r) + [other_lane(r)])))
     assert code == 0 and "written=5" in out, err
@@ -255,3 +254,32 @@ def test_import_refuses_a_relative_store_before_reading(ledger_rig):
     assert exc.value.name == "import_store_relative"
     refused_before_writing(r, os.path.relpath(directory), "import_store_relative")
     assert r.fake.calls() == []
+
+
+@pytest.mark.parametrize("publication", ["native", "import"])
+@pytest.mark.parametrize("damage", ["missing", "cycle"])
+def test_single_entry_prior_does_not_hide_a_broken_deeper_branch(ledger_rig, publication, damage):
+    from test_ledger_records import corrupt_event
+    from test_receipt_import import invoke
+    r = ledger_rig
+    documents = shape_second_hop(r)
+    first, second, third = [write(r, data) for data in documents[:-1]]
+    findings = [dict(f) for f in second.payload["findings"]]
+    findings[1]["carried_from"] = 999999 if damage == "missing" else second.id
+    corrupt_event(r, second.id, payload=dict(second.payload, findings=findings))
+    assert len(third.payload["findings"]) == 1
+    before = events(r)
+    if publication == "native":
+        from review_gate.refusal import Refusal
+        with pytest.raises(Refusal) as exc:
+            write(r, documents[-1])
+        assert exc.value.name == "receipt_carried_root_missing", exc.value.line()
+        detail = exc.value.detail
+    else:
+        directory = store(r, [document(r, lane="aaa"), documents[-1]])
+        code, _, err = invoke(r, directory)
+        assert code == 2 and err.startswith("receipt_carried_root_missing:"), err
+        detail = err.removeprefix("receipt_carried_root_missing: ").rstrip("\n")
+    if damage == "cycle":
+        assert detail == "carried finding cycle"
+    assert events(r) == before

@@ -167,7 +167,8 @@ class LedgerRecords:
 
     def _deciding(self, lg, subject, item, *, verified_documents=None):
         """Validate settlement siblings without granting rerun-chain authority."""
-        from .receipt_document import derive_document, parse_document
+        from .receipt_document import parse_document
+        from .receipt_writer import VerifiedHistory
         from .settlement import check_slot
         if verified_documents is None:
             verified_documents = {}
@@ -183,33 +184,16 @@ class LedgerRecords:
             slots.setdefault((p["lane"], p["round"], p["head"]), []).append(event)
         history = None
         historical_documents = {}
-        bound = set()
+        context = None
 
-        def bind(event):
-            if event.id in bound:
-                return
-            derived = derive_document(verified_documents[event.id])
-            base = event.payload["base"] if "imported_from" in event.payload else derived.document.get("base")
-            fields = dict(derived.fields, base=base)
-            findings = [dict(f) for f in fields.get("findings", ())]
-            prior = None
-            if derived.prior is not None:
-                prior = next((e for e in history if e.id == event.payload.get("prior_receipt")
-                              and e.id < event.id and e.payload["doc_sha256"] == derived.prior
-                              and e.payload["lane"] == fields["lane"]
-                              and e.payload["round"] == fields["round"] - 1), None)
-                fields["prior_receipt"] = prior.id if prior is not None else None
-                for position in derived.carried:
-                    findings[position]["carried_from"] = fields["prior_receipt"]
-            if "findings" in fields:
-                fields["findings"] = findings
-            # Compare the normalized projection, not raw runner finding objects.
-            keys = set(fields) | {"served_model", "family", "findings", "open_bugs", "prior_receipt"}
-            actual = {key: event.payload[key] for key in keys if key in event.payload}
-            if (json.dumps(fields, sort_keys=True) != json.dumps(actual, sort_keys=True)
-                    or (derived.prior is not None and prior is None)):
-                refuse("receipt_document_inconsistent", str(event.id))
-            bound.add(event.id)
+        def provenance():
+            nonlocal history, context
+            if history is None:
+                history = self._events(lg, subject, item, current=False,
+                                       verified_documents=verified_documents)
+            if context is None:
+                context = VerifiedHistory(history, verified_documents)
+            return context
 
         lanes = {}
         for slot, slot_events in slots.items():
@@ -239,7 +223,7 @@ class LedgerRecords:
             event = check_slot(slot_events, documents, earlier)
             if sibling:
                 for evidence in (*slot_events, *earlier_events):
-                    bind(evidence)
+                    provenance().bind((evidence,))
             lane = event.payload["lane"]
             if lane not in lanes or event.payload["round"] > lanes[lane].payload["round"]:
                 lanes[lane] = event
@@ -249,6 +233,13 @@ class LedgerRecords:
                 refuse("receipt_files_mismatch", str(event.id))
             if p["verdict"] == "changes_requested" and not p["findings"]:
                 refuse("receipt_changes_requested_empty", str(event.id))
+            document = documents[event.id]
+            if (any("carried_from" in f for f in p.get("findings", ()))
+                    or any(document.get(key) for key in
+                           ("blocks_carried", "hardened_carried", "nits_carried"))
+                    or any(isinstance(f, dict) and f.get("residual_of") is not None
+                           for f in document.get("findings") or ())):
+                provenance().bind((event,))
         counted = tuple(e for e in lanes.values() if e.payload["verdict"] in ("approved", "changes_requested"))
         if len(counted) < 2:
             refuse("receipts_insufficient", "two distinct deciding lanes are required")

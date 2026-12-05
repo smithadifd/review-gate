@@ -301,14 +301,26 @@ For deciding verdicts, entries of `findings`, `hardened_carried`, `blocks_carrie
 | `file` | Optional string or null | Nonempty locator path, without whitespace, `:` or `#`. Omit/null together with `line` for an unlocated finding. A file without a line gets `/unlocated/<file>:1`; neither gets `/unlocated:1`. |
 | `line` | Optional integer or null | ≥ 1 when supplied; requires `file`. The derived finding id must fit the ledger grammar and be at most 300 characters. |
 | `residual_root` | Optional string or null; required for some carried entries | `<path>:<positive-line>@<16-lowercase-hex>` from the first raise, with no whitespace, `:` or `#` in the path. Reuse the root, not a new hash, for a carried finding. |
-| `residual_of` | Optional value | Any non-null value marks a `findings` entry as carried; its contents are not interpreted. Such an entry requires `prior_receipt` and a non-null `residual_root`. |
+| `residual_of` | Optional value | Any non-null value marks a `findings` entry as carried and requires `prior_receipt` plus a non-null `residual_root`. A fixed-root bridge additionally requires the exact toolkit identity of the canonical prior's fixed entry. |
 
 Every carried entry requires a prior receipt. Located `nits_carried` entries require a
 non-null `residual_root`; `blocks_carried`, `hardened_carried` and unlocated `nits_carried`
-may instead link through their own derived id's root. That root must exist in the prior
-receipt and lead to one origin. Duplicate ids within a list, or two block entries on one
+may instead link through their own derived id's root. An active root in the canonical
+prior must lead through every branch to one origin; a broken active root never falls
+back to settlement history. Duplicate ids within a list, or two block entries on one
 id across lists, refuse. Across other lists one id merges into its most severe cell
 (`block` > `harden` > `nit`), carried if any copy is carried; counts must still agree.
+
+When the canonical prior has no active entry on that root, only an own residual block
+with an explicit full root can re-raise it. The prior's verified `fixed_by_delta` must
+contain exactly one matching toolkit identity and full-root witness. Its exact
+`settled_from` digest and stored `supersedes` must resolve one earlier same-item,
+repository, PR, lane and slot source. The supported settlement grammar, exact source
+bytes, normalized projections and every carried branch are verified before acceptance.
+The new receipt keeps `prior_receipt` on the settled prior and `carried_from` on the
+real source; the current block stays open and the prior stays settled. No arbitrary
+older-root search, list-only resurrection, waiver or hardening authority is introduced.
+Missing or withdrawn origin grants still refuse; hardening children remain origin-bound.
 
 Merge reads the derived event's repository, PR, head, file digest, lane, round, verdict,
 served model/family, findings/ids/carried links, counts and cap flag, and verifies its
@@ -402,6 +414,12 @@ receipts. Each imported
 `base` is the merge base GitHub compare reported at import time; it is not what the review ran
 against. Import is not atomic across receipts: a stop can leave a partial import; an unchanged
 rerun completes it without repeating events. No document supplies grants, waivers, cites or items.
+
+Native writing and import preflight share the same verified-source preparation and
+full carried-root walk, including single-entry hops. Real import appends prepare again
+against actual receipt ids; preview ids are never persisted. Dependencies already
+recorded remain unchanged, but their bytes and projections are verified when new
+carried evidence needs them.
 
 ### Walk step: record one lane result
 

@@ -240,7 +240,10 @@ def test_a_branch_to_an_event_without_the_root_refuses(ledger_rig, cell):
     first = r.documented_receipt(findings=[{"id": "f.py:1#root", "cell": cell}])
     second = r.documented_receipt(round_=2, prior_receipt=first.id, findings=[
         {"id": "f.py:2#root", "cell": "nit", "carried_from": first.id},
-        {"id": "f.py:3#root", "cell": "nit", "carried_from": other.id}])
+        {"id": "f.py:3#root", "cell": "nit", "carried_from": first.id}])
+    broken = [dict(f) for f in second.payload["findings"]]
+    broken[1]["carried_from"] = other.id
+    corrupt_event(r, second.id, payload=dict(second.payload, findings=broken))
     r.documented_receipt(round_=3, prior_receipt=second.id,
                          findings=[{"id": "f.py:4#root", "cell": cell, "carried_from": second.id}])
     r.documented_receipt("claude")
@@ -677,7 +680,7 @@ def test_counted_null_findings_still_refuses(ledger_rig):
 def test_earlier_raised_event_projection_is_bound(ledger_rig):
     r = ledger_rig
     raised, _, _, _, _ = settlement_chain(r)
-    corrupt_event(r, raised.id, payload=dict(raised.payload, findings=[], open_bugs=0))
+    corrupt_event(r, raised.id, payload=dict(raised.payload, requested_model="different-model"))
     result = r.run()
     assert (result.code, result.reason) == (2, "receipt_document_inconsistent"), result.err
     assert result.err.strip() == f"receipt_document_inconsistent: {raised.id}"
