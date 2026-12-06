@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 — 2026-12-04 (unreleased)
+## 0.5.0 — 2026-12-06
 
 - Deliberately retire bare CLI merge globally: valid console, module and direct-main merge calls refuse `cli_merge_requires_policy_entry`, exit 2 with empty stdout, before records, transport or store construction. Existing malformed-argument refusals remain, including bounded arguments-stage internal errors.
 - Preserve the library API and non-merge command semantics and construction order. `check` remains a generic diagnostic, not toolkit-policy approval. Runtime security witnesses still exercise admitted plugin imports instead of the retired CLI.
