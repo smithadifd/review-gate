@@ -210,13 +210,25 @@ then recover, or review a new head. There is no reset-to-absent operation.
 
 `review_gate.receipt_writer.write_receipt(document, *, records, store_check)` takes document bytes,
 not a path or decided fields. One derivation supplies verdict, cells, ids, counts and model family.
-Cells are those recorded by the runner, not independently classified by a rubric.
+Each finding's stored cell and reason must agree with the v2 rubric. Unknown tags, cells or
+reasons that cannot be verified, and disagreement with `cells` or `open_bugs` prevent admission.
 The lane, served model, tier, cap flag and document remain the runner's word: agreement and binding
 do not prove that a review happened. The writer attaches the same bytes and writes one receipt
 through the ledger's transaction, with constant attribution. A live write never sets `imported_from`.
 Non-finite numbers (including exponent overflow), repeated keys and escaped unpaired surrogates
 refuse before any write. If the database disappears after admission, the writer refuses rather
 than creating it.
+
+Finding tags are exact lowercase words: `reach` is `lane`, `concurrent`, `user`, or `owner`;
+`breaks` is `gate`, `data`, `avail`, `docs`, or `evidence`; `evidence` is `probed`, `quoted`,
+or `read`. A `cell_reason` of `untagged` or `tag_invalid` requires a block with null tags;
+`minor-note` requires a nit with null tags and the weight parsed from its trailing
+`[weight: h/m/l]` group (bare or backtick-wrapped; each word is `h`, `m`, or `l`).
+Located `breaks: "evidence"` findings use the bundled toolkit guard-path snapshot.
+`repeat_untouched` findings require the same lane's unique previous-round receipt at
+`reconcile_base`, with the recorded `same` answer, matching prior identity, cell and breaks,
+and no increased reach. Both writers check repeats against digest-verified documents;
+the importer also uses the digest-verified index. Disagreement refuses `receipt_contradictory`.
 
 The item must already exist and link the pull request. Resolve it before the first review
 with `review-gate item --pr <URL>`. Neither writer nor importer creates or links items.
@@ -382,7 +394,8 @@ with the finding's actual line. A nit does not increment `open_bugs`.
   "severity_rubric": "v2",
   "verdict": "approved",
   "findings": [
-    {"file": "<finding-file>", "line": 1, "description": "<nit-description>", "cell": "nit"}
+    {"file": "<finding-file>", "line": 1, "description": "<nit-description>", "cell": "nit",
+     "reach": "lane", "breaks": "docs", "evidence": "probed", "cell_reason": null}
   ],
   "hardened_carried": [],
   "cells": {"block": 0, "harden": 0, "nit": 1},
@@ -437,7 +450,8 @@ non-object, repeated keys, non-finite numbers or unpaired surrogates), `receipt_
 `receipt_repository_missing` (absent/null `pr_repo`), `pr_url_invalid` (invalid repository
 spelling), `receipt_document_shape` (missing fields, wrong types, formats or chain shape),
 `receipt_family_mismatch`, `receipt_cell_unknown`, `receipt_finding_id_invalid`,
-`receipt_finding_duplicate`, or `receipt_document_inconsistent` (list cells/counts disagree).
+`receipt_finding_duplicate`, `receipt_contradictory` (finding rubric or counts disagree),
+or `receipt_document_inconsistent` (carried-list cells disagree).
 The writer also checks `base` and the derived ledger schema under `receipt_document_shape`
 before appending; credential-shaped content refuses `doc_credential_shape`.
 

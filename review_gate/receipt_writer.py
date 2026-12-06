@@ -9,7 +9,7 @@ from typing import Any, NamedTuple
 
 from .carried_root import carried_origin, entries_on_root, root_of
 from .ledger_runtime import ledger_module
-from .receipt_document import COMMIT, derive_document
+from .receipt_document import COMMIT, has_repeats, parse_document, project_document, verify_repeats
 from .records import Subject
 from .refusal import refuse
 
@@ -34,8 +34,17 @@ def admitted_writer(records, store_check):
         os.close(descriptor)
 
 
-def prepare_receipt(derived, data, events, *, base, imported_from=None):
+def stored_peers(lg, records, item, fields):
+    """Read item-local documents through the records port's digest verification."""
+    subject = Subject("", fields["repo"], fields["pr"], fields["head"], "", "", (item,))
+    documents = {}
+    events = records._events(lg, subject, item, current=False, verified_documents=documents)
+    return [(event.payload["lane"], parse_document(documents[event.id])) for event in events]
+
+
+def prepare_receipt(derived, data, events, *, base, imported_from=None, peers=()):
     """Resolve only item-local document digests; never take event ids from JSON."""
+    verify_repeats(derived.document, peers)
     fields = dict(derived.fields)
     fields["findings"] = [dict(f) for f in fields.get("findings", [])]
     if derived.fields["verdict"] not in ("approved", "changes_requested"):
@@ -116,13 +125,14 @@ class Written(NamedTuple):
 
 def write_receipt(document, *, records, store_check):
     """Take bytes, never a path or caller-supplied decided fields."""
-    derived = derive_document(document)
+    derived = project_document(document)
     with admitted_writer(records, store_check) as lg:
         p = derived.fields
         url = f"https://github.com/{p['repo']}/pull/{p['pr']}"
         item = ledger_module("receipts").pr_item(lg, url)
         events = lg.events(item_id=item, kind="review.receipt")
-        fields = prepare_receipt(derived, document, events, base=derived.document.get("base"))
+        peers = stored_peers(lg, records, item, p) if has_repeats(derived.document) else ()
+        fields = prepare_receipt(derived, document, events, base=derived.document.get("base"), peers=peers)
         subject = Subject(url, p["repo"], p["pr"], p["head"], "", p["changed_files_sha256"], (item,))
         for finding in fields.get("findings", []):
             if "carried_from" in finding:

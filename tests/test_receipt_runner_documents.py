@@ -31,12 +31,15 @@ def cells(block=0, harden=0, nit=0):
 
 
 def entry(text, cell, path="f.py", line=1, **extra):
-    return dict({"file": path, "line": line, "description": text, "cell": cell}, **extra)
+    breaks = {"block": "gate", "harden": "avail", "nit": "docs"}[cell]
+    return dict(dict(file=path, line=line, description=text, cell=cell,
+                     reach="lane", breaks=breaks, evidence="probed"), **extra)
 
 
 def residual(raised, cell, key):
     """An own finding of this round that the runner matched to an earlier finding."""
-    return dict(raised, cell=cell, residual_of=key, residual_root=key, match="mapped-line", touched=False)
+    return entry(raised["description"], cell, raised.get("file"), raised.get("line"),
+                 residual_of=key, residual_root=key, match="mapped-line", touched=False)
 
 
 def first_round(r, findings, **changes):
@@ -264,7 +267,7 @@ def unlocated_copy(raised, key, absent):
 def test_unlocated_carried_entries_without_a_root_link_to_the_prior(ledger_rig, key, absent):
     r = ledger_rig
     cell = "nit" if key == "nits_carried" else "block"
-    raised = {"file": None, "line": None, "description": "No locator", "cell": cell}
+    raised = entry("No locator", cell, path=None, line=None)
     first = first_round(r, [raised])
     count = cells(block=1) if cell == "block" else cells()
     event = write(r, second_round(r, first, cells=count, open_bugs=count["block"],
@@ -278,7 +281,7 @@ def test_unlocated_carried_entries_without_a_root_link_to_the_prior(ledger_rig, 
 def test_the_same_carried_entries_at_round_one_refuse(ledger_rig, key, absent):
     r = ledger_rig
     cell = "nit" if key == "nits_carried" else "block"
-    raised = {"file": None, "line": None, "description": "No locator", "cell": cell}
+    raised = entry("No locator", cell, path=None, line=None)
     count = cells(block=1) if cell == "block" else cells()
     refuses(r, "receipt_document_shape",
             document(r, cells=count, open_bugs=count["block"], **{key: [unlocated_copy(raised, key, absent)]}),
@@ -311,9 +314,10 @@ def test_a_located_carried_nit_without_a_root_refuses(ledger_rig, absent):
 def test_a_carried_harden_without_a_root_links_through_its_own_id(ledger_rig, located, absent):
     r = ledger_rig
     raised = (entry("Located", "harden", line=3) if located
-              else {"file": None, "line": None, "description": "No locator", "cell": "harden"})
+              else entry("No locator", "block", path=None, line=None))
     first = first_round(r, [raised])
-    data = second_round(r, first, hardened_carried=[unlocated_copy(raised, "hardened_carried", absent)])
+    carried = unlocated_copy(dict(raised, cell="harden"), "hardened_carried", absent)
+    data = second_round(r, first, hardened_carried=[carried])
     event = write(r, data)
     assert event.payload["findings"] == [
         {"id": first.payload["findings"][0]["id"], "cell": "harden", "carried_from": first.id}]

@@ -11,8 +11,8 @@ from types import SimpleNamespace
 from .github import import_base, read_state
 from .grammar import parse_import_args
 from .ledger_runtime import ledger_module
-from .receipt_document import DIGEST, derive_document, parse_document
-from .receipt_writer import admitted_writer, append_receipt, prepare_receipt
+from .receipt_document import DIGEST, has_repeats, project_document, parse_document
+from .receipt_writer import admitted_writer, append_receipt, prepare_receipt, stored_peers
 from .refusal import Refusal, refuse
 
 
@@ -81,7 +81,7 @@ def _documents(directory, pr, store_check):
                 refuse("import_path_identity_mismatch", "path number differs from document")
             if (doc["pr_repo"].casefold(), doc["pr"]) != (pr.key, pr.number):
                 continue
-            derived = derive_document(data)
+            derived = project_document(data)
             if (head, lane, round_) != (derived.fields["head"], derived.fields["lane"], str(derived.fields["round"])):
                 refuse("import_index_identity_mismatch", "index slot differs from document")
             selected.append((digest, data, derived))
@@ -125,6 +125,13 @@ def run(argv, *, records, gh, store_check, out, err):
             if (state["repository"].casefold(), state["number"]) != (args.pr.key, args.pr.number):
                 refuse("import_base_unresolved", "GitHub answered for another pull request")
             events = lg.events(item_id=item, kind="review.receipt")
+            needs_peers = any(has_repeats(row[2].document) for row in documents)
+            peers = (stored_peers(lg, records, item, documents[0][2].fields)
+                     if needs_peers else [])
+            # Indexed bytes have already been digest- and identity-checked above.
+            stored_digests = {e.payload["doc_sha256"] for e in events}
+            peers.extend((derived.fields["lane"], derived.document)
+                         for digest, _, derived in documents if digest not in stored_digests)
             expected = {row[0] for row in documents}
             # A digest already recorded for its slot is that document's receipt, whatever its
             # provenance or recorded base: it is skipped, never written again or compared.
@@ -139,7 +146,7 @@ def run(argv, *, records, gh, store_check, out, err):
             projected = list(events)
             for digest, data, derived in pending:
                 fields = prepare_receipt(derived, data, projected, base=bases[derived.fields["head"]],
-                                         imported_from={"store": args.store, "sha256": digest})
+                                         imported_from={"store": args.store, "sha256": digest}, peers=peers)
                 if ledger_module("credscan").scan(json.dumps(fields).encode()):
                     refuse("receipt_credential_shape", "an imported field holds a credential shape")
                 synthetic = dict(fields, doc_sha256=digest)
@@ -149,7 +156,7 @@ def run(argv, *, records, gh, store_check, out, err):
                 for digest, data, derived in pending:
                     events = lg.events(item_id=item, kind="review.receipt")
                     fields = prepare_receipt(derived, data, events, base=bases[derived.fields["head"]],
-                                             imported_from={"store": args.store, "sha256": digest})
+                                             imported_from={"store": args.store, "sha256": digest}, peers=peers)
                     append_receipt(lg, item, fields, data)
                     written += 1
                 readback = {slot[3] for slot in _recorded(lg.events(item_id=item, kind="review.receipt"), args.pr)}

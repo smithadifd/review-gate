@@ -11,6 +11,7 @@ from .grammar import parse_pr_url
 from .ledger_records import family
 from .records import waiver_grant_id
 from .refusal import refuse
+from .receipt_cells import minor_note_weight, repeat_problem, tag_cell
 
 CELLS = ("block", "harden", "nit")
 DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -118,6 +119,40 @@ def _located_key(entry):
     return None
 
 
+def _cell_agrees(entry, stored):
+    reason = entry.get("cell_reason")
+    tags = entry.get("reach"), entry.get("breaks"), entry.get("evidence")
+    if reason in ("untagged", "tag_invalid"):
+        return stored == "block" and tags == (None, None, None)
+    if reason == "minor-note":
+        weight, problem = minor_note_weight(entry.get("description"))
+        return (stored == "nit" and tags == (None, None, None)
+                and problem is None and entry.get("weight") == weight)
+    return (stored, reason) == tag_cell(entry)
+
+
+def has_repeats(doc):
+    return any(isinstance(entry, dict) and entry.get("cell_reason") == "repeat_untouched"
+               for name in ("findings", "hardened_carried", "blocks_carried", "nits_carried")
+               for entry in doc.get(name) or [])
+
+
+def verify_repeats(doc, peers):
+    """Complete projection admission using independently verified store documents."""
+    for name in ("findings", "hardened_carried", "blocks_carried", "nits_carried"):
+        for entry in doc.get(name) or []:
+            if entry.get("cell_reason") == "repeat_untouched":
+                problem = repeat_problem(entry, name, doc, doc["lane"], peers)
+                if problem is not None:
+                    refuse("receipt_contradictory", problem)
+
+
+def derive_document(data, *, peers=()):
+    derived = project_document(data)
+    verify_repeats(derived.document, peers)
+    return derived
+
+
 @dataclass(frozen=True)
 class DerivedReceipt:
     document: dict
@@ -130,8 +165,8 @@ class DerivedReceipt:
     harden_ids: frozenset[str] = frozenset()
 
 
-def derive_document(data):
-    """Derive decided fields once; links remain document digests until lookup."""
+def project_document(data):
+    """Preflight projection only; prepare_receipt completes store-dependent checks."""
     doc = parse_document(data)
     repo, number = doc.get("pr_repo"), doc.get("pr")
     if repo is None:
@@ -200,9 +235,11 @@ def derive_document(data):
                 listed_cell = LIST_CELLS.get(key, cell)
                 if cell != listed_cell:
                     refuse("receipt_document_inconsistent", f"a {key} entry is not in the {listed_cell} cell")
-                if key == "findings":
-                    own[cell] += 1
                 ident = finding_id(entry)
+                if key == "findings":
+                    if entry.get("cell_reason") != "repeat_untouched" and not _cell_agrees(entry, cell):
+                        refuse("receipt_contradictory", f"{ident}: cell or reason disagrees with the rubric")
+                    own[cell] += 1
                 if listed_cell == "harden":
                     harden_ids.add(ident)
                 if ident in listed:
@@ -235,7 +272,7 @@ def derive_document(data):
         # block; harden and nit count own findings only; open_bugs is block.
         expected = dict(own, block=own["block"] + len(doc.get("blocks_carried", [])))
         if cells != expected or doc["open_bugs"] != expected["block"]:
-            refuse("receipt_document_inconsistent", "cells or open_bugs disagree with the entries")
+            refuse("receipt_contradictory", "cells or open_bugs disagree with the entries")
         findings = [{"id": ident, "cell": cell} for ident, (cell, _) in merged.items()]
         if sum(finding["cell"] == "block" for finding in findings) != doc["open_bugs"]:
             refuse("receipt_document_inconsistent", "the event's block entries disagree with open_bugs")

@@ -24,6 +24,11 @@ def document(r, **changes):
     return json.dumps(value).encode()
 
 
+def block_finding(description, file="f.py", line=1):
+    return dict(file=file, line=line, description=description, cell="block",
+                reach="lane", breaks="gate", evidence="probed")
+
+
 def write(r, data):
     from review_gate.receipt_writer import write_receipt
     return write_receipt(data, records=r.port, store_check=r.store.check).event
@@ -73,8 +78,8 @@ def test_event_fields_come_from_the_document(ledger_rig):
     ({"counts_toward_cap": None}, "receipt_document_shape"),
     ({"round": True}, "receipt_document_shape"),
     ({"pr": 7.0}, "receipt_document_shape"),
-    ({"open_bugs": 1}, "receipt_document_inconsistent"),
-    ({"cells": {"block": 1, "harden": 0, "nit": 0}}, "receipt_document_inconsistent"),
+    ({"open_bugs": 1}, "receipt_contradictory"),
+    ({"cells": {"block": 1, "harden": 0, "nit": 0}}, "receipt_contradictory"),
     ({"findings": [{"file": "f.py", "line": 1, "description": "Count differs", "cell": "other"}]},
      "receipt_cell_unknown"),
 ])
@@ -113,7 +118,7 @@ def test_finding_locations_must_be_waivable(ledger_rig):
 
 def test_carried_entries_are_counted_and_keep_their_root(ledger_rig):
     r = ledger_rig
-    entry = {"file": "f.py", "line": 1, "description": "Count this", "cell": "block"}
+    entry = block_finding("Count this")
     first = write(r, document(r, findings=[entry], open_bugs=1,
                               cells={"block": 1, "harden": 0, "nit": 0}))
     root = "f.py:1@" + hashlib.sha256(b"Count this").hexdigest()[:16]
@@ -138,7 +143,7 @@ def test_carried_target_must_hold_the_root(ledger_rig):
 
 def test_unlocated_findings_have_description_bound_roots(ledger_rig):
     r = ledger_rig
-    entries = [{"file": None, "line": None, "description": text, "cell": "block"}
+    entries = [block_finding(text, file=None, line=None)
                for text in ("First count", "Second count")]
     event = write(r, document(r, findings=entries, open_bugs=2,
                              cells={"block": 2, "harden": 0, "nit": 0}))
@@ -149,7 +154,7 @@ def test_unlocated_findings_have_description_bound_roots(ledger_rig):
 
 def test_writer_and_reader_share_waivers_along_a_carry(ledger_rig):
     r = ledger_rig
-    entry = {"file": "f.py", "line": 1, "description": "Count this", "cell": "block"}
+    entry = block_finding("Count this")
     first = write(r, document(r, findings=[entry], open_bugs=1,
                               cells={"block": 1, "harden": 0, "nit": 0}))
     write(r, document(r, lane="claude", served_model="claude-opus-x"))
@@ -171,7 +176,7 @@ def test_writer_and_reader_share_waivers_along_a_carry(ledger_rig):
 def test_older_siblings_leave_round_cap_and_carry_usable(ledger_rig, older_head):
     r = ledger_rig
     head = "e" * 40 if older_head else r.subject.head
-    entry = {"file": "f.py", "line": 1, "description": "Still open", "cell": "block"}
+    entry = block_finding("Still open")
     changes = dict(reviewed_head=head, findings=[entry], open_bugs=1,
                    reconcile_base=r.repo.base_oid, cells={"block": 1, "harden": 0, "nit": 0})
     data = document(r, **changes)
@@ -289,7 +294,7 @@ def test_writer_requires_one_existing_item(ledger_rig, ambiguous):
 
 
 def test_duplicate_finding_ids_refuse(ledger_rig):
-    entry = {"file": "f.py", "line": 1, "description": "Same finding", "cell": "block"}
+    entry = block_finding("Same finding")
     refused(ledger_rig, "receipt_finding_duplicate", document(
         ledger_rig, findings=[entry, entry], open_bugs=2, cells={"block": 2, "harden": 0, "nit": 0}))
 
@@ -320,7 +325,7 @@ def test_unlocated_findings_across_receipts_have_distinct_roots(ledger_rig):
     r = ledger_rig
     ids = []
     for lane, text in [("sol", "First description"), ("claude", "Second description")]:
-        entry = {"description": text, "cell": "block"}
+        entry = block_finding(text, file=None, line=None)
         event = write(r, document(r, lane=lane, findings=[entry], open_bugs=1,
                                   cells={"block": 1, "harden": 0, "nit": 0}))
         ids.append(event.payload["findings"][0]["id"])
@@ -428,7 +433,7 @@ def test_A02_rerun_preserves_blocks(ledger_rig):
     from review_gate.receipt_document import finding_id
     r = ledger_rig
     first = write(r, failed_document(r, "unparseable"))
-    entry = {"file": "f.py", "line": 1, "description": "Still broken", "cell": "block"}
+    entry = block_finding("Still broken")
     data = rerun_document(r, first, verdict="changes_requested", findings=[entry],
                           cells={"block": 1, "harden": 0, "nit": 0}, open_bugs=1)
     final = accepted(write, r, data)
@@ -457,7 +462,7 @@ def test_A03_failed_reruns_chain(ledger_rig, verdict):
 @pytest.mark.parametrize("verdict", ["approved", "changes_requested"])
 def test_A04_counted_rerun_refuses(ledger_rig, verdict):
     r = ledger_rig
-    entry = {"file": "f.py", "line": 1, "description": "Counted block", "cell": "block"}
+    entry = block_finding("Counted block")
     first = write(r, document(r, verdict=verdict, findings=[entry], open_bugs=1,
                               cells={"block": 1, "harden": 0, "nit": 0}))
     before = receipt_events(r)
@@ -570,7 +575,7 @@ def test_A13_unrecorded_prior_cannot_use_root(ledger_rig):
 
 def test_A14_carried_root_stays_in_previous_round(ledger_rig):
     r = ledger_rig
-    entry = {"file": "f.py", "line": 1, "description": "Carried block", "cell": "block"}
+    entry = block_finding("Carried block")
     prior = write(r, document(r, findings=[entry], open_bugs=1,
                               cells={"block": 1, "harden": 0, "nit": 0}))
     previous = {"sha256": prior.payload["doc_sha256"]}

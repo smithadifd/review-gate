@@ -167,7 +167,7 @@ class LedgerRecords:
 
     def _deciding(self, lg, subject, item, *, verified_documents=None):
         """Validate settlement siblings without granting rerun-chain authority."""
-        from .receipt_document import derive_document, parse_document
+        from .receipt_document import derive_document, has_repeats, parse_document
         from .settlement import check_slot
         if verified_documents is None:
             verified_documents = {}
@@ -175,6 +175,13 @@ class LedgerRecords:
         if not events:
             refuse("receipts_missing", subject.url)
         documents = {e.id: parse_document(verified_documents[e.id]) for e in events}
+        peers = [(doc.get("lane"), doc) for doc in documents.values()]
+        if any(has_repeats(doc) for doc in documents.values()):
+            history_documents = {}
+            all_events = self._events(lg, subject, item, current=False,
+                                      verified_documents=history_documents)
+            peers = [(e.payload["lane"], parse_document(history_documents[e.id])) for e in all_events]
+            verified_documents.update(history_documents)
         slots = {}
         for event in events:
             if "rerun_of" in documents[event.id]:
@@ -188,7 +195,7 @@ class LedgerRecords:
         def bind(event):
             if event.id in bound:
                 return
-            derived = derive_document(verified_documents[event.id])
+            derived = derive_document(verified_documents[event.id], peers=peers)
             base = event.payload["base"] if "imported_from" in event.payload else derived.document.get("base")
             fields = dict(derived.fields, base=base)
             findings = [dict(f) for f in fields.get("findings", ())]
@@ -287,14 +294,16 @@ class LedgerRecords:
 
     def hardening(self, subject, item):
         # Local import: document derivation also uses this module's model family rule.
-        from .receipt_document import derive_document
+        from .receipt_document import derive_document, parse_document
         with self._open() as lg:
             verified_documents = {}
             counted = self._deciding(lg, subject, item, verified_documents=verified_documents)
             evidence = []
             document_ids = []
+            documents = [parse_document(data) for data in verified_documents.values()]
+            peers = [(doc.get("lane"), doc) for doc in documents]
             for event in counted:
-                harden_ids = derive_document(verified_documents[event.id]).harden_ids
+                harden_ids = derive_document(verified_documents[event.id], peers=peers).harden_ids
                 event_hardens = {f["id"] for f in event.payload["findings"] if f["cell"] == "harden"}
                 event_blocks = {f["id"] for f in event.payload["findings"] if f["cell"] == "block"}
                 if not event_hardens <= harden_ids <= event_hardens | event_blocks:

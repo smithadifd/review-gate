@@ -28,7 +28,7 @@ review-gate = "review_gate.cli:main"
 include = ["review_gate", "review_gate.*"]
 
 [tool.setuptools.package-data]
-review_gate = ["data/*.txt"]
+review_gate = ["data/*.txt", "data/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

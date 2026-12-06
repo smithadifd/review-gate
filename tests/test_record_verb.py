@@ -169,7 +169,7 @@ def test_a_missing_ledger_db_refuses_by_name(ledger_rig, record, monkeypatch):
 
 @pytest.mark.parametrize("changes,name", [
     ({"family": "anthropic"}, "receipt_family_mismatch"),
-    ({"open_bugs": 1}, "receipt_document_inconsistent"),
+    ({"open_bugs": 1}, "receipt_contradictory"),
     ({"counts_toward_cap": None}, "receipt_document_shape"),
     ({"pr": 999}, "pr_item_missing"),
 ])

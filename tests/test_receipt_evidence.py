@@ -9,7 +9,7 @@ import pytest
 from rig import ITEM
 from review_gate.refusal import Refusal
 from test_receipt_import import events, invoke, store
-from test_receipt_writer import document, refused, write
+from test_receipt_writer import block_finding, document, refused, write
 
 
 def test_import_document_keys_write_no_authority_or_items(ledger_rig):
@@ -19,7 +19,7 @@ def test_import_document_keys_write_no_authority_or_items(ledger_rig):
                     settled_by="reviewer", adjudicator="reviewer",
                     hardening="f.py:1", hardening_lines=["f.py:1"],
                     decision={"chosen": "granted"}, asks=["grant"],
-                    findings=[{"file": "f.py", "line": 1, "description": "Still open", "cell": "block"}],
+                    findings=[block_finding("Still open")],
                     open_bugs=1, cells={"block": 1, "harden": 0, "nit": 0})
     directory = store(r, [data, document(r, lane="claude", served_model="claude-opus-x")])
     before = events(r)
@@ -136,11 +136,11 @@ def test_import_refuses_cyclic_parsed_dependencies(ledger_rig, monkeypatch):
     r = ledger_rig
     documents = [document(r), document(r, lane="claude", served_model="claude-opus-x")]
     digests = [hashlib.sha256(data).hexdigest() for data in documents]
-    derive = importing.derive_document
+    project = importing.project_document
     def cyclic(data):
-        parsed = derive(data)
+        parsed = project(data)
         return replace(parsed, source=digests[1 - documents.index(data)])
-    monkeypatch.setattr(importing, "derive_document", cyclic)
+    monkeypatch.setattr(importing, "project_document", cyclic)
     directory = store(r, documents)
     before = events(r)
     code, out, err = invoke(r, directory)

@@ -133,14 +133,15 @@ class LedgerRig:
         from ledger import open_ledger
         from ledger.receipts import write_receipt
         from review_gate.receipt_document import derive_document
+        from test_receipt_runner_documents import entry
         from test_receipt_writer import document
         findings = overrides.pop("findings", [])
         entries = []
         for finding in findings:
             locator, label = finding["id"].split("#")
             path, line = locator.rsplit(":", 1)
-            entries.append({"file": path, "line": int(line), "description": label,
-                            "cell": finding["cell"], "residual_root": document_root(label)})
+            entries.append(entry(label, finding["cell"], path, int(line),
+                                 residual_root=document_root(label)))
         prior = overrides.pop("prior_receipt", None)
         changes = dict(lane=lane, round=round_, findings=entries,
                        served_model="claude-opus-x" if lane == "claude" else "gpt-x",
