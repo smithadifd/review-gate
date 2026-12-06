@@ -346,8 +346,10 @@ def test_nonmerge_commands_keep_effects_and_eager_construction(
     cli_boundaries(r, monkeypatch)
     order = []
 
-    def records(database):
+    def records(database, **policy):
         order.append("records")
+        if policy:
+            r.port.guard_patterns = tuple(policy["guard_patterns"])
         return r.port
 
     def resolve(name):
@@ -384,6 +386,10 @@ def test_nonmerge_commands_keep_effects_and_eager_construction(
         argv = ["record"]
     else:
         argv = ["item", "--pr", r.repo.url, "--lookup"]
+    if verb in ("check", "record", "import"):
+        policy = r.db.parent / "guards.json"
+        policy.write_text(json.dumps({"version": 1, "patterns": list(r.port.guard_patterns)}))
+        argv.extend(["--guard-patterns", str(policy)])
     before = events(r)
     code = cli.main(argv)
     captured = capsys.readouterr()

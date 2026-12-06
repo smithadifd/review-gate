@@ -15,6 +15,7 @@ import re
 import stat
 
 from .carried_root import carried_origin
+from .receipt_cells import ReceiptPeers, require_guard_patterns
 from .ledger_runtime import load_ledger, ledger_module
 from .records import DatabasePaths, ask_grant, exception_grant_id, merge_key, review_round_grant_id, waiver_grant_id
 from .refusal import Refusal, refuse
@@ -40,10 +41,13 @@ def _identity(event):
 
 
 class LedgerRecords:
-    def __init__(self, database, *, plugin_check=None):
+    def __init__(self, database, *, plugin_check=None, guard_patterns=None):
         # plugin_check: the StoreCheck the plugin root must pass; None is the shipped one.
         self.given = database
         self.plugin_check = plugin_check
+        # Policy comes from the library caller, never receipt bytes or a bundled file.
+        self.guard_patterns = (None if guard_patterns is None
+                               else tuple(require_guard_patterns(guard_patterns)))
         self.paths = None
         self.ledger = None
 
@@ -167,7 +171,7 @@ class LedgerRecords:
 
     def _deciding(self, lg, subject, item, *, verified_documents=None):
         """Validate settlement siblings without granting rerun-chain authority."""
-        from .receipt_document import parse_document
+        from .receipt_document import derive_document, has_repeats, parse_document
         from .receipt_writer import VerifiedHistory
         from .settlement import check_slot
         if verified_documents is None:
@@ -176,6 +180,17 @@ class LedgerRecords:
         if not events:
             refuse("receipts_missing", subject.url)
         documents = {e.id: parse_document(verified_documents[e.id]) for e in events}
+        peers = [(doc.get("lane"), doc) for doc in documents.values()]
+        peer_events = events
+        if any(has_repeats(doc) for doc in documents.values()):
+            history_documents = {}
+            all_events = self._events(lg, subject, item, current=False,
+                                      verified_documents=history_documents)
+            peers = [(e.payload["lane"], parse_document(history_documents[e.id])) for e in all_events]
+            verified_documents.update(history_documents)
+            peer_events = all_events
+        peers = ReceiptPeers(peers, peer_events,
+                             lambda event: parse_document(verified_documents[event.id]))
         slots = {}
         for event in events:
             if "rerun_of" in documents[event.id]:
@@ -192,7 +207,7 @@ class LedgerRecords:
                 history = self._events(lg, subject, item, current=False,
                                        verified_documents=verified_documents)
             if context is None:
-                context = VerifiedHistory(history, verified_documents)
+                context = VerifiedHistory(history, verified_documents, guard_patterns=self.guard_patterns)
             return context
 
         lanes = {}
@@ -228,6 +243,7 @@ class LedgerRecords:
             if lane not in lanes or event.payload["round"] > lanes[lane].payload["round"]:
                 lanes[lane] = event
         for event in lanes.values():
+            derive_document(verified_documents[event.id], peers=peers, guard_patterns=self.guard_patterns)
             p = event.payload
             if p["changed_files_sha256"] != subject.files_sha256:
                 refuse("receipt_files_mismatch", str(event.id))
@@ -278,14 +294,21 @@ class LedgerRecords:
 
     def hardening(self, subject, item):
         # Local import: document derivation also uses this module's model family rule.
-        from .receipt_document import derive_document
+        from .receipt_document import derive_document, has_repeats, parse_document
+        from .receipt_writer import stored_peers
         with self._open() as lg:
             verified_documents = {}
             counted = self._deciding(lg, subject, item, verified_documents=verified_documents)
             evidence = []
             document_ids = []
+            documents = [parse_document(data) for data in verified_documents.values()]
+            peers = [(doc.get("lane"), doc) for doc in documents]
+            if any(has_repeats(doc) for doc in documents):
+                peers = stored_peers(lg, self, item, {"repo": subject.repo, "pr": subject.number,
+                                                     "head": subject.head})
             for event in counted:
-                harden_ids = derive_document(verified_documents[event.id]).harden_ids
+                harden_ids = derive_document(verified_documents[event.id], peers=peers,
+                                             guard_patterns=self.guard_patterns).harden_ids
                 event_hardens = {f["id"] for f in event.payload["findings"] if f["cell"] == "harden"}
                 event_blocks = {f["id"] for f in event.payload["findings"] if f["cell"] == "block"}
                 if not event_hardens <= harden_ids <= event_hardens | event_blocks:

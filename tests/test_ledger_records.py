@@ -729,7 +729,7 @@ def test_group_settlement_still_refuses(ledger_rig):
 def test_reparse_still_refuses(ledger_rig):
     from ledger import open_ledger
     from ledger.receipts import write_receipt
-    from review_gate.receipt_document import derive_document
+    from receipt_policy import derive_document
     from test_receipt_writer import document, write
     r = ledger_rig
     data = document(r, reparsed_from={"sha256": "f" * 64})
@@ -856,7 +856,16 @@ def test_resolved_carried_harden_does_not_need_a_followup(ledger_rig):
 
 def test_verified_document_that_cannot_derive_refuses_at_hardening(ledger_rig):
     r = ledger_rig
-    r.pair()
+    event, _ = r.pair()
+    from ledger import open_ledger
+    from ledger.verbs.doc import verified_content
+    r.port.database_paths()
+    with open_ledger(r.db, create=False) as lg:
+        attached = next(e for e in lg.events(kind="doc.attached")
+                        if e.payload["sha256"] == event.payload["doc_sha256"])
+    value = json.loads(verified_content(attached, r.port.root))
+    value.pop("pr_repo")
+    replace_runner_document(r, event, value)
     refused("receipt_repository_missing", r.port.hardening, r.subject, ITEM)
 
 

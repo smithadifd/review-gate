@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 
 import pytest
 
@@ -21,13 +22,18 @@ def record(ledger_rig, monkeypatch, capsys):
     """Run ``review-gate record`` (or another argv) with stdin bytes, against the rig's database."""
     r = ledger_rig
     monkeypatch.setenv("LEDGER_DB", str(r.db))
-    monkeypatch.setattr(cli, "LedgerRecords", lambda database: r.port)
+    from functools import partial
+    from review_gate.ledger_records import LedgerRecords
+    policy = r.db.parent / "guards.json"
+    policy.write_text(json.dumps({"version": 1, "patterns": list(r.port.guard_patterns)}))
+    monkeypatch.setattr(cli, "LedgerRecords", partial(LedgerRecords, plugin_check=r.plugin_check))
     monkeypatch.setattr(cli.StoreCheck, "shipped", classmethod(lambda cls: r.store.check))
 
     def go(data, argv=("record",)):
         buffer = io.BytesIO(data)
         monkeypatch.setattr("sys.stdin", io.TextIOWrapper(buffer))
-        code = cli.main(list(argv))
+        policy_args = ["--guard-patterns", str(policy)] if os.environ.get("LEDGER_DB") else []
+        code = cli.main([argv[0], *policy_args, *argv[1:]])
         captured = capsys.readouterr()
         return Run(code, captured.out, captured.err, buffer)
     return go
@@ -107,7 +113,7 @@ def test_a_concurrent_record_of_the_same_bytes_is_reported_already_recorded(ledg
 def test_closed_standard_input_refuses_as_empty(ledger_rig, record, monkeypatch, capsys):
     monkeypatch.setattr("sys.stdin", None)
     before = len(events(ledger_rig))
-    code = cli.main(["record"])
+    code = cli.main(["record", "--guard-patterns", str(ledger_rig.db.parent / "guards.json")])
     captured = capsys.readouterr()
     assert code == 2
     assert captured.out == ""
@@ -156,20 +162,20 @@ def test_a_document_of_exactly_the_cap_is_not_refused_for_size(ledger_rig, recor
     assert done.code == 0, done.err
 
 
-def test_a_missing_ledger_db_refuses_by_name(ledger_rig, record, monkeypatch):
+def test_missing_database_and_policy_refuses_before_store_access(ledger_rig, record, monkeypatch):
     monkeypatch.delenv("LEDGER_DB")
     monkeypatch.setattr(cli, "LedgerRecords", lambda database: pytest.fail("no database was named"))
     before = len(events(ledger_rig))
     done = record(document(ledger_rig))
     assert done.code == 2
     assert done.out == ""
-    assert done.err.startswith("records_unavailable: ")
+    assert done.err.startswith("guard_set_missing: ")
     assert len(events(ledger_rig)) == before
 
 
 @pytest.mark.parametrize("changes,name", [
     ({"family": "anthropic"}, "receipt_family_mismatch"),
-    ({"open_bugs": 1}, "receipt_document_inconsistent"),
+    ({"open_bugs": 1}, "receipt_contradictory"),
     ({"counts_toward_cap": None}, "receipt_document_shape"),
     ({"pr": 999}, "pr_item_missing"),
 ])
@@ -218,6 +224,23 @@ def test_record_near_misses_read_nothing_and_write_nothing(ledger_rig, record, a
     assert done.err.startswith(name), done.err
     assert done.stdin.tell() == 0, "a near miss read standard input"
     assert len(events(ledger_rig)) == before
+
+
+def test_record_guard_option_after_end_marker_stays_unconsumed(ledger_rig, monkeypatch, capsys):
+    r = ledger_rig
+    policy = r.db.parent / "guards.json"
+    policy.write_text(json.dumps({"version": 1, "patterns": ["src/core/*.py"]}))
+    monkeypatch.setenv("LEDGER_DB", str(r.db))
+    buffer = io.BytesIO(document(r))
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(buffer))
+    before = len(events(r))
+
+    assert cli.main(["record", "--", "--guard-patterns", str(policy)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("guard_set_missing:"), captured.err
+    assert buffer.tell() == 0
+    assert len(events(r)) == before
 
 
 def test_the_parser_takes_exactly_the_bare_verb():

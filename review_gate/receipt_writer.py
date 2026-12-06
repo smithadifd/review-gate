@@ -9,7 +9,8 @@ from typing import Any, NamedTuple
 
 from .carried_root import carried_origin, root_of
 from .ledger_runtime import ledger_module
-from .receipt_document import COMMIT, derive_document, parse_document
+from .receipt_document import COMMIT, has_repeats, parse_document, project_document, verify_repeats
+from .receipt_cells import ReceiptPeers, require_guard_patterns
 from .records import Subject
 from .refusal import refuse
 
@@ -34,10 +35,20 @@ def admitted_writer(records, store_check):
         os.close(descriptor)
 
 
+def stored_peers(lg, records, item, fields):
+    """Read item-local documents through the records port's digest verification."""
+    subject = Subject("", fields["repo"], fields["pr"], fields["head"], "", "", (item,))
+    documents = {}
+    events = records._events(lg, subject, item, current=False, verified_documents=documents)
+    return ReceiptPeers([(event.payload["lane"], parse_document(documents[event.id])) for event in events],
+                        events, lambda event: parse_document(documents[event.id]))
+
+
 class VerifiedHistory:
     """Operation-local indexes and binding cache over item-local, verified bytes."""
 
-    def __init__(self, events, documents):
+    def __init__(self, events, documents, *, guard_patterns=None):
+        self.guard_patterns = require_guard_patterns(guard_patterns)
         self.events = tuple(events)
         self.documents = documents
         self.by_id = {e.id: e for e in events}
@@ -74,7 +85,8 @@ class VerifiedHistory:
     def derive(self, event):
         if event.id not in self.derived:
             self.document(event)
-            self.derived[event.id] = derive_document(self.documents[event.id])
+            self.derived[event.id] = project_document(self.documents[event.id],
+                                                    guard_patterns=self.guard_patterns)
         return self.derived[event.id]
 
     def lookup(self, digest, fields, horizon, name):
@@ -188,8 +200,11 @@ def resolve_carried_sources(derived, prior, history, context):
     return sources, tuple(dependencies.values())
 
 
-def prepare_receipt(derived, data, events, *, base, imported_from=None, verified_documents=None):
-    context = VerifiedHistory(events, {} if verified_documents is None else verified_documents)
+def prepare_receipt(derived, data, events, *, base, imported_from=None, verified_documents=None, peers=(),
+                    guard_patterns=None):
+    context = VerifiedHistory(events, {} if verified_documents is None else verified_documents,
+                              guard_patterns=guard_patterns)
+    context.peers = peers
     fields, dependencies = _prepare_receipt(derived, data, context, base=base,
                                            imported_from=imported_from)
     context.bind(dependencies)
@@ -198,6 +213,12 @@ def prepare_receipt(derived, data, events, *, base, imported_from=None, verified
 
 def _prepare_receipt(derived, data, context, *, base, imported_from=None, horizon=None):
     """Resolve only item-local document digests; never take event ids from JSON."""
+    peers = list(getattr(context, "peers", ()))
+    if has_repeats(derived.document):
+        peers.extend((event.payload["lane"], context.document(event)) for event in context.events
+                     if not any(doc == context.document(event) for _, doc in peers))
+    peers = ReceiptPeers(peers, context.events, context.document)
+    verify_repeats(derived.document, peers, guard_patterns=context.guard_patterns)
     fields = dict(derived.fields)
     fields["findings"] = [dict(f) for f in fields.get("findings", [])]
     if derived.fields["verdict"] not in ("approved", "changes_requested"):
@@ -275,7 +296,8 @@ class Written(NamedTuple):
 
 def write_receipt(document, *, records, store_check):
     """Take bytes, never a path or caller-supplied decided fields."""
-    derived = derive_document(document)
+    guard_patterns = getattr(records, "guard_patterns", None)
+    derived = project_document(document, guard_patterns=guard_patterns)
     with admitted_writer(records, store_check) as lg:
         p = derived.fields
         url = f"https://github.com/{p['repo']}/pull/{p['pr']}"
@@ -284,7 +306,7 @@ def write_receipt(document, *, records, store_check):
         documents = {}
         events = records._events(lg, subject, item, current=False, verified_documents=documents)
         fields = prepare_receipt(derived, document, events, base=derived.document.get("base"),
-                                 verified_documents=documents)
+                                 verified_documents=documents, guard_patterns=guard_patterns)
         recorded = {e.id for e in events}
         event = append_receipt(lg, item, fields, document)
         return Written(event, event.id not in recorded)
