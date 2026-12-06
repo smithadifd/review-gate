@@ -10,7 +10,7 @@ from typing import Any, NamedTuple
 from .carried_root import carried_origin, root_of
 from .ledger_runtime import ledger_module
 from .receipt_document import COMMIT, has_repeats, parse_document, project_document, verify_repeats
-from .receipt_cells import require_guard_patterns
+from .receipt_cells import ReceiptPeers, require_guard_patterns
 from .records import Subject
 from .refusal import refuse
 
@@ -40,7 +40,8 @@ def stored_peers(lg, records, item, fields):
     subject = Subject("", fields["repo"], fields["pr"], fields["head"], "", "", (item,))
     documents = {}
     events = records._events(lg, subject, item, current=False, verified_documents=documents)
-    return [(event.payload["lane"], parse_document(documents[event.id])) for event in events]
+    return ReceiptPeers([(event.payload["lane"], parse_document(documents[event.id])) for event in events],
+                        events, lambda event: parse_document(documents[event.id]))
 
 
 class VerifiedHistory:
@@ -216,6 +217,7 @@ def _prepare_receipt(derived, data, context, *, base, imported_from=None, horizo
     if has_repeats(derived.document):
         peers.extend((event.payload["lane"], context.document(event)) for event in context.events
                      if not any(doc == context.document(event) for _, doc in peers))
+    peers = ReceiptPeers(peers, context.events, context.document)
     verify_repeats(derived.document, peers, guard_patterns=context.guard_patterns)
     fields = dict(derived.fields)
     fields["findings"] = [dict(f) for f in fields.get("findings", [])]

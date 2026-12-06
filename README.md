@@ -45,8 +45,15 @@ derivation and preparation take the same `guard_patterns` keyword. Omission refu
 `guard_set_missing`; an explicitly empty tuple means the caller chose no guard paths.
 Patterns match case-insensitively by segment: `*` stays within a segment and `**` spans
 zero or more segments. No guard data or static floor ships with review-gate.
-Bare CLI receipt commands cannot supply this policy and refuse admission; use the
-policy-bound library entry. No environment variable, receipt field or CLI flag supplies it.
+With a ledger database, `check`, `record` and `import` require `--guard-patterns FILE`;
+omission refuses `guard_set_missing`. The option works before or after the verb's other
+options. `check` remains a read-only diagnostic when the option is supplied.
+The file is a JSON object such as `{"version": 1, "patterns": ["docs/**", "src/core/*.py"]}`;
+extra keys are ignored. An unreadable file refuses `guard_file_unreadable`; invalid JSON,
+object shape, version or patterns refuse `guard_file_malformed`, all with exit 2.
+Library policy must be a list or tuple of strings, otherwise `guard_set_malformed`.
+Locators are casefolded and normalized by POSIX path rules before matching. Empty,
+absolute and above-root locators also match their original spelling, failing closed.
 
 ## Usage
 
@@ -236,8 +243,9 @@ Finding tags are exact lowercase words: `reach` is `lane`, `concurrent`, `user`,
 or `read`. A `cell_reason` of `untagged` or `tag_invalid` requires a block with null tags;
 `minor-note` requires a nit with null tags and the weight parsed from its trailing
 `[weight: h/m/l]` group (bare or backtick-wrapped; each word is `h`, `m`, or `l`).
-Located `breaks: "evidence"` findings use the bundled toolkit guard-path snapshot.
-`repeat_untouched` findings require the same lane's unique previous-round receipt at
+Located `breaks: "evidence"` findings use the caller-supplied guard patterns;
+review-gate ships no guard data.
+`repeat_untouched` findings require the same lane's canonical previous-round receipt at
 `reconcile_base`, with the recorded `same` answer, matching prior identity, cell and breaks,
 and no increased reach. Both writers check repeats against digest-verified documents;
 the importer also uses the digest-verified index. Disagreement refuses `receipt_contradictory`.

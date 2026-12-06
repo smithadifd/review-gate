@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 
 import pytest
 
@@ -21,13 +22,18 @@ def record(ledger_rig, monkeypatch, capsys):
     """Run ``review-gate record`` (or another argv) with stdin bytes, against the rig's database."""
     r = ledger_rig
     monkeypatch.setenv("LEDGER_DB", str(r.db))
-    monkeypatch.setattr(cli, "LedgerRecords", lambda database: r.port)
+    from functools import partial
+    from review_gate.ledger_records import LedgerRecords
+    policy = r.db.parent / "guards.json"
+    policy.write_text(json.dumps({"version": 1, "patterns": list(r.port.guard_patterns)}))
+    monkeypatch.setattr(cli, "LedgerRecords", partial(LedgerRecords, plugin_check=r.plugin_check))
     monkeypatch.setattr(cli.StoreCheck, "shipped", classmethod(lambda cls: r.store.check))
 
     def go(data, argv=("record",)):
         buffer = io.BytesIO(data)
         monkeypatch.setattr("sys.stdin", io.TextIOWrapper(buffer))
-        code = cli.main(list(argv))
+        policy_args = ["--guard-patterns", str(policy)] if os.environ.get("LEDGER_DB") else []
+        code = cli.main([*argv, *policy_args])
         captured = capsys.readouterr()
         return Run(code, captured.out, captured.err, buffer)
     return go
@@ -107,7 +113,7 @@ def test_a_concurrent_record_of_the_same_bytes_is_reported_already_recorded(ledg
 def test_closed_standard_input_refuses_as_empty(ledger_rig, record, monkeypatch, capsys):
     monkeypatch.setattr("sys.stdin", None)
     before = len(events(ledger_rig))
-    code = cli.main(["record"])
+    code = cli.main(["record", "--guard-patterns", str(ledger_rig.db.parent / "guards.json")])
     captured = capsys.readouterr()
     assert code == 2
     assert captured.out == ""

@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import posixpath
 import re
 
-from .refusal import refuse
+from .refusal import Refusal, refuse
 
 REACH = ("lane", "concurrent", "user", "owner")
 BREAKS = ("gate", "data", "avail", "docs", "evidence")
@@ -29,6 +30,8 @@ def require_guard_patterns(guard_patterns):
     """An explicit empty set is valid; absence is never an empty policy."""
     if guard_patterns is None:
         refuse("guard_set_missing", "the caller must supply guard patterns")
+    if not isinstance(guard_patterns, (list, tuple)) or not all(isinstance(p, str) for p in guard_patterns):
+        refuse("guard_set_malformed", "guard patterns must be a list or tuple of strings")
     return guard_patterns
 
 
@@ -54,7 +57,11 @@ def pattern_match(pattern: str, path: str) -> bool:
 def guard_match(path: str, *, guard_patterns=None) -> list:
     patterns = require_guard_patterns(guard_patterns)
     folded = path.casefold()
-    return [pattern for pattern in patterns if pattern_match(pattern.casefold(), folded)]
+    normalized = posixpath.normpath(folded)
+    unsafe = not folded or posixpath.isabs(folded) or normalized == ".." or normalized.startswith("../")
+    paths = (folded, normalized) if unsafe else (normalized,)
+    return [pattern for pattern in patterns
+            if any(pattern_match(pattern.casefold(), candidate) for candidate in paths)]
 
 
 def cell(reach, breaks, evidence, located, guard) -> tuple:
@@ -123,6 +130,30 @@ def tag_cell(entry: dict, *, guard_patterns=None) -> tuple:
     return cell(entry.get("reach"), entry.get("breaks"), entry.get("evidence"), located, guard)
 
 
+class ReceiptPeers(list):
+    """Parsed peers with immutable event bindings for canonical slot selection."""
+
+    def __init__(self, peers, events, document):
+        super().__init__(peers)
+        self.events = events
+        self.document = document
+
+    def effective_prior(self, earlier):
+        from .settlement import check_slot
+
+        events = sorted((event for event in self.events if self.document(event) in earlier),
+                        key=lambda event: event.id)
+        documents = {event.id: self.document(event) for event in events}
+        # Unbound indexed documents cannot settle competing stored siblings.
+        if any(doc not in documents.values() for doc in earlier):
+            return None
+        try:
+            canonical = check_slot(events, documents, (doc for _, doc in self))
+        except Refusal:
+            return None
+        return documents[canonical.id]
+
+
 def lane_receipt_before(doc: dict, lane, peers):
     round_number, base = doc.get("round"), doc.get("reconcile_base")
     if not is_count(round_number) or round_number < 2 or not isinstance(base, str) or OID.fullmatch(base) is None:
@@ -132,7 +163,9 @@ def lane_receipt_before(doc: dict, lane, peers):
         if prior_lane == lane and isinstance(prior, dict)
         and prior.get("round") == round_number - 1 and prior.get("reviewed_head") == base
     ]
-    return earlier[0] if len(earlier) == 1 else None
+    if len(earlier) == 1:
+        return earlier[0]
+    return peers.effective_prior(earlier) if isinstance(peers, ReceiptPeers) else None
 
 
 def repeat_problem(entry: dict, name: str, doc: dict, lane, peers, *, guard_patterns=None):

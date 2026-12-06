@@ -12,7 +12,7 @@
 - Test that the package's `__version__` matches the version in `pyproject.toml`.
 - Preserve the canonical settled prior when an own residual block re-raises an explicitly fixed root. Resolve its carried source only through byte-verified same-item settlement lineage, validate every branch and historical projection, and retain origin waiver/hardening identities.
 - Share verified-source preparation across native writes, reader binding, import preflight and real-id append. Plain carried deciding receipts cannot bypass projection binding by removing their stored carried links; imports reject foreseeable deeper provenance defects before any append.
-- Require caller-supplied `guard_patterns` for receipt admission, including import, recording and hardening reads; omission refuses `guard_set_missing`. Remove bundled guard data and the static floor. Matching remains case-insensitive with segment-aware wildcards.
+- Require caller-supplied `guard_patterns` for receipt admission, including import, recording and hardening reads; omission refuses `guard_set_missing`, invalid policy types refuse `guard_set_malformed`. Add `--guard-patterns FILE` to `check`, `record` and `import`, with `guard_file_unreadable` and `guard_file_malformed` refusals. Remove bundled guard data and the static floor. Matching is case-insensitive with segment-aware wildcards and normalized locators. Repeats use the canonical adjudicated prior.
 
 ## 0.4.2 — 2026-12-01
 

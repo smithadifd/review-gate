@@ -416,11 +416,16 @@ def test_cli_import_refuses_foreign_misfiling_without_writes(ledger_rig, monkeyp
         ok({"merge_base_commit": {"sha": r.repo.base_oid}})]
     r.fake.set_routes(routes)
     monkeypatch.setenv("LEDGER_DB", str(r.db))
-    monkeypatch.setattr(cli, "LedgerRecords", lambda database: r.port)
+    from functools import partial
+    from review_gate.ledger_records import LedgerRecords
+    policy = r.db.parent / "guards.json"
+    policy.write_text(json.dumps({"version": 1, "patterns": list(r.port.guard_patterns)}))
+    monkeypatch.setattr(cli, "LedgerRecords", partial(LedgerRecords, plugin_check=r.plugin_check))
     monkeypatch.setattr(cli, "GhTransport", lambda executable: r.fake.transport())
     monkeypatch.setattr(cli.StoreCheck, "shipped", lambda: r.store.check)
     before = events(r)
-    code = cli.main(["import", "--store", str(directory), "--pr", r.repo.url])
+    code = cli.main(["import", "--store", str(directory), "--pr", r.repo.url,
+                     "--guard-patterns", str(policy)])
     output = capsys.readouterr()
     assert code == 2 and output.err.startswith("import_path_identity_mismatch:"), (
         f"expected import_path_identity_mismatch, got code={code}, err={output.err!r}")

@@ -141,12 +141,15 @@ def test_ledger_backed_check_appends_no_events(ledger_rig, monkeypatch, capsys):
     rig.fake.set_routes(rig.repo.routes())
     monkeypatch.setenv("LEDGER_DB", str(rig.db))
     monkeypatch.setattr(cli, "LedgerRecords", partial(
-        LedgerRecords, plugin_check=rig.plugin_check, guard_patterns=rig.port.guard_patterns))
+        LedgerRecords, plugin_check=rig.plugin_check))
     monkeypatch.setattr(cli, "GhTransport", lambda executable: rig.fake.transport())
     monkeypatch.setattr(cli.StoreCheck, "shipped", lambda: rig.store.check)
     with open_ledger(rig.db, create=False) as ledger:
         before = ledger.events()
-    assert cli.main(["check", *rig.repo.argv()[1:]]) == 0
+    policy = rig.db.parent / "guards.json"
+    import json
+    policy.write_text(json.dumps({"version": 1, "patterns": list(rig.port.guard_patterns)}))
+    assert cli.main(["check", *rig.repo.argv()[1:], "--guard-patterns", str(policy)]) == 0
     captured = capsys.readouterr()
     assert captured.out == f"would-merge {rig.repo.url} head={rig.repo.head}\n"
     assert captured.err == ""
