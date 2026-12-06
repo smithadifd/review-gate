@@ -156,20 +156,20 @@ def test_a_document_of_exactly_the_cap_is_not_refused_for_size(ledger_rig, recor
     assert done.code == 0, done.err
 
 
-def test_a_missing_ledger_db_refuses_by_name(ledger_rig, record, monkeypatch):
+def test_missing_database_and_policy_refuses_before_store_access(ledger_rig, record, monkeypatch):
     monkeypatch.delenv("LEDGER_DB")
     monkeypatch.setattr(cli, "LedgerRecords", lambda database: pytest.fail("no database was named"))
     before = len(events(ledger_rig))
     done = record(document(ledger_rig))
     assert done.code == 2
     assert done.out == ""
-    assert done.err.startswith("records_unavailable: ")
+    assert done.err.startswith("guard_set_missing: ")
     assert len(events(ledger_rig)) == before
 
 
 @pytest.mark.parametrize("changes,name", [
     ({"family": "anthropic"}, "receipt_family_mismatch"),
-    ({"open_bugs": 1}, "receipt_document_inconsistent"),
+    ({"open_bugs": 1}, "receipt_contradictory"),
     ({"counts_toward_cap": None}, "receipt_document_shape"),
     ({"pr": 999}, "pr_item_missing"),
 ])

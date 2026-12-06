@@ -140,7 +140,8 @@ def test_ledger_backed_check_appends_no_events(ledger_rig, monkeypatch, capsys):
     rig.documented_receipt("claude")
     rig.fake.set_routes(rig.repo.routes())
     monkeypatch.setenv("LEDGER_DB", str(rig.db))
-    monkeypatch.setattr(cli, "LedgerRecords", partial(LedgerRecords, plugin_check=rig.plugin_check))
+    monkeypatch.setattr(cli, "LedgerRecords", partial(
+        LedgerRecords, plugin_check=rig.plugin_check, guard_patterns=rig.port.guard_patterns))
     monkeypatch.setattr(cli, "GhTransport", lambda executable: rig.fake.transport())
     monkeypatch.setattr(cli.StoreCheck, "shipped", lambda: rig.store.check)
     with open_ledger(rig.db, create=False) as ledger:

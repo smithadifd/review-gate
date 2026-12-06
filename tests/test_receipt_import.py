@@ -120,7 +120,7 @@ def test_import_orders_rounds_and_named_siblings(ledger_rig):
 
 @pytest.mark.parametrize("problem,reason", [
     ("oversize", "receipt_doc_too_large"), ("base", "import_base_unresolved"),
-    ("repository", "receipt_repository_missing"), ("counts", "receipt_document_inconsistent"),
+    ("repository", "receipt_repository_missing"), ("counts", "receipt_contradictory"),
     ("credentials", "doc_credential_shape")])
 def test_import_checks_every_document_before_writing(ledger_rig, problem, reason):
     """The credential sample is assembled at run time for the ledger scan."""

@@ -18,6 +18,7 @@ from review_gate.github import files_digest
 from review_gate.ledger_runtime import SUPPORTED_VERSIONS
 from review_gate.records import Subject
 from review_gate.store import StoreCheck
+from receipt_policy import GUARD_PATTERNS
 
 
 def installed_version(package):
@@ -84,7 +85,7 @@ class LedgerRig:
         self.plugin = plugin
         self.plugin_check = plugin_check
         self.fake = FakeGh(tmp_path / "gh")
-        self.port = LedgerRecords(str(self.db), plugin_check=plugin_check)
+        self.port = LedgerRecords(str(self.db), plugin_check=plugin_check, guard_patterns=GUARD_PATTERNS)
         with open_ledger(self.db) as lg:
             lg.append(kind="item.created", item_id=ITEM, payload={"type": "ticket", "title": "Pull request"},
                       idempotency_key="created")
@@ -103,6 +104,8 @@ class LedgerRig:
     def receipt(self, lane="sol", round_=1, **overrides):
         from ledger import open_ledger
         from ledger.receipts import write_receipt
+        from test_receipt_runner_documents import entry
+        from test_receipt_writer import document
         self.serial += 1
         fields = {"repo": self.subject.repo, "pr": self.subject.number, "head": self.subject.head,
                   "base": self.repo.base_oid, "round": round_, "counts_toward_cap": True,
@@ -117,8 +120,23 @@ class LedgerRig:
             fields.pop("open_bugs", None)
         else:
             fields["open_bugs"] = sum(f["cell"] == "block" for f in fields["findings"])
+        entries = []
+        for finding in fields.get("findings", []):
+            locator, label = finding["id"].split("#")
+            path, line = locator.rsplit(":", 1)
+            entries.append(entry(label, finding["cell"], path, int(line)))
+        changes = {key: fields[key] for key in
+                   ("pr", "lane", "round", "counts_toward_cap", "tier",
+                    "requested_model", "served_model", "verdict", "changed_files_sha256")}
+        changes.update(nonce=self.serial, pr_repo=fields["repo"], reviewed_head=fields["head"],
+                       findings=entries, open_bugs=fields.get("open_bugs"),
+                       cells={cell: sum(f["cell"] == cell for f in entries)
+                              for cell in ("block", "harden", "nit")})
         with open_ledger(self.db, create=False) as lg:
-            return write_receipt(lg, ITEM, fields, json.dumps({"nonce": self.serial}).encode())
+            if "prior_receipt" in fields:
+                prior = next(e for e in lg.events() if e.id == fields["prior_receipt"])
+                changes["prior_receipt"] = {"sha256": prior.payload["doc_sha256"]}
+            return write_receipt(lg, ITEM, fields, document(self, **changes))
 
     def pair(self, **kwargs):
         return self.receipt("sol", **kwargs), self.receipt("claude", **kwargs)
@@ -132,15 +150,16 @@ class LedgerRig:
         """Real document plus raw ledger event for merge-port-only root graph tests."""
         from ledger import open_ledger
         from ledger.receipts import write_receipt
-        from review_gate.receipt_document import derive_document
+        from receipt_policy import derive_document
+        from test_receipt_runner_documents import entry
         from test_receipt_writer import document
         findings = overrides.pop("findings", [])
         entries = []
         for finding in findings:
             locator, label = finding["id"].split("#")
             path, line = locator.rsplit(":", 1)
-            entries.append({"file": path, "line": int(line), "description": label,
-                            "cell": finding["cell"], "residual_root": document_root(label)})
+            entries.append(entry(label, finding["cell"], path, int(line),
+                                 residual_root=document_root(label)))
             if "carried_from" in finding:
                 assert finding["carried_from"] == overrides.get("prior_receipt")
                 entries[-1]["residual_of"] = document_root(label)
