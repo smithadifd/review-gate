@@ -103,6 +103,8 @@ class LedgerRig:
     def receipt(self, lane="sol", round_=1, **overrides):
         from ledger import open_ledger
         from ledger.receipts import write_receipt
+        from test_receipt_runner_documents import entry
+        from test_receipt_writer import document
         self.serial += 1
         fields = {"repo": self.subject.repo, "pr": self.subject.number, "head": self.subject.head,
                   "base": self.repo.base_oid, "round": round_, "counts_toward_cap": True,
@@ -117,8 +119,23 @@ class LedgerRig:
             fields.pop("open_bugs", None)
         else:
             fields["open_bugs"] = sum(f["cell"] == "block" for f in fields["findings"])
+        entries = []
+        for finding in fields.get("findings", []):
+            locator, label = finding["id"].split("#")
+            path, line = locator.rsplit(":", 1)
+            entries.append(entry(label, finding["cell"], path, int(line)))
+        changes = {key: fields[key] for key in
+                   ("pr", "lane", "round", "counts_toward_cap", "tier",
+                    "requested_model", "served_model", "verdict", "changed_files_sha256")}
+        changes.update(nonce=self.serial, pr_repo=fields["repo"], reviewed_head=fields["head"],
+                       findings=entries, open_bugs=fields.get("open_bugs"),
+                       cells={cell: sum(f["cell"] == cell for f in entries)
+                              for cell in ("block", "harden", "nit")})
         with open_ledger(self.db, create=False) as lg:
-            return write_receipt(lg, ITEM, fields, json.dumps({"nonce": self.serial}).encode())
+            if "prior_receipt" in fields:
+                prior = next(e for e in lg.events() if e.id == fields["prior_receipt"])
+                changes["prior_receipt"] = {"sha256": prior.payload["doc_sha256"]}
+            return write_receipt(lg, ITEM, fields, document(self, **changes))
 
     def pair(self, **kwargs):
         return self.receipt("sol", **kwargs), self.receipt("claude", **kwargs)
@@ -142,6 +159,9 @@ class LedgerRig:
             path, line = locator.rsplit(":", 1)
             entries.append(entry(label, finding["cell"], path, int(line),
                                  residual_root=document_root(label)))
+            if "carried_from" in finding:
+                assert finding["carried_from"] == overrides.get("prior_receipt")
+                entries[-1]["residual_of"] = document_root(label)
         prior = overrides.pop("prior_receipt", None)
         changes = dict(lane=lane, round=round_, findings=entries,
                        served_model="claude-opus-x" if lane == "claude" else "gpt-x",
@@ -153,12 +173,12 @@ class LedgerRig:
                 event = next(e for e in lg.events() if e.id == prior)
             changes["prior_receipt"] = {"sha256": event.payload["doc_sha256"]}
         data = document(self, **changes)
-        fields = dict(derive_document(data).fields, base=self.repo.base_oid, **overrides)
+        derived = derive_document(data)
+        fields = dict(derived.fields, base=self.repo.base_oid, **overrides)
         if prior is not None:
             fields["prior_receipt"] = prior
-        for finding, raw in zip(fields["findings"], findings):
-            if "carried_from" in raw:
-                finding["carried_from"] = raw["carried_from"]
+        for position in derived.carried:
+            fields["findings"][position]["carried_from"] = prior
         with open_ledger(self.db, create=False) as lg:
             return write_receipt(lg, ITEM, fields, data)
 

@@ -655,3 +655,817 @@ def accepted(call, *args, **kwargs):
         return call(*args, **kwargs)
     except Refusal as exc:
         raise AssertionError(f"expected acceptance, got {exc.line()}") from exc
+
+def test_settled_fixed_root_can_be_reraised_without_rewriting_prior(ledger_rig):
+    from test_ledger_records import settlement_chain
+    from test_receipt_runner_documents import cells, root
+    r = ledger_rig
+    raised, source, prior, _, settled_data = settlement_chain(r)
+    fixed = json.loads(settled_data)["fixed_by_delta"][0]
+    current = dict(file="moved.py", line=19, description="Synthetic regression",
+                   cell="block", reach="lane", breaks="gate", evidence="probed",
+                   residual_of=root(fixed["file"], fixed["line"], fixed["description"]),
+                   residual_root=fixed["settle"]["root"])
+    data = document(r, round=3, prior_receipt={"sha256": prior.payload["doc_sha256"]},
+                    findings=[current], cells=cells(block=1), open_bugs=1)
+    event = accepted(write, r, data)
+    assert event.payload["prior_receipt"] == prior.id, "canonical settled prior was replaced"
+    assert event.payload["findings"] == [
+        {"id": "moved.py:19#" + raised.payload["findings"][0]["id"].rsplit("#", 1)[1],
+         "cell": "block", "carried_from": source.id}]
+    assert event.payload["open_bugs"] == 1, "re-raised block was lost"
+    assert prior.payload["open_bugs"] == 0
+    assert_inline(r, prior, settled_data)
+    assert_inline(r, event, data)
+
+
+def settled_documents(r, *, adjudicated=False):
+    """A first raise, active carry, canonical settlement and own re-raise."""
+    from test_receipt_runner_documents import cells, entry, root
+    from test_settlement import settled
+    bug = entry("Synthetic bound check", "block", path="sample.py", line=10, evidence="probed")
+    first = document(r, reviewed_head="b" * 40, findings=[bug],
+                     cells=cells(block=1), open_bugs=1)
+    source = document(r, round=2, prior_receipt={"sha256": hashlib.sha256(first).hexdigest()},
+                      blocks_carried=[bug], reconcile_base="b" * 40,
+                      cells=cells(block=1), open_bugs=1)
+    documents = [first]
+    if adjudicated:
+        failed = dict(json.loads(source), verdict="unparseable", open_bugs=None)
+        failed_data = json.dumps(failed).encode()
+        documents.append(failed_data)
+        source = json.dumps(dict(json.loads(source),
+            adjudicated_from={"sha256": hashlib.sha256(failed_data).hexdigest()},
+            adjudicated_by="synthetic reviewer",
+            adjudication_reason="Synthetic output records the decision.")).encode()
+    documents.append(source)
+    prior = settled(json.loads(source))
+    prior["settled_from"]["sha256"] = hashlib.sha256(source).hexdigest()
+    prior_data = json.dumps(prior).encode()
+    current = dict(bug, file="moved.py", line=19, description="Synthetic regression",
+                   residual_of=root(bug["file"], bug["line"], bug["description"]),
+                   residual_root=root(bug["file"], bug["line"], bug["description"]))
+    data = document(r, round=3, prior_receipt={"sha256": hashlib.sha256(prior_data).hexdigest()},
+                    findings=[current], cells=cells(block=1), open_bugs=1)
+    return [*documents, prior_data, data]
+
+
+@pytest.mark.parametrize("publication", ["native", "import"])
+@pytest.mark.parametrize("adjudicated", [False, True])
+def test_bridge_publication_and_origin_policy(ledger_rig, publication, adjudicated):
+    from test_receipt_import import events, invoke, store
+    from review_gate.records import waiver_grant_id
+    r = ledger_rig
+    documents = settled_documents(r, adjudicated=adjudicated)
+    documents[-1] = b" \n" + documents[-1] + b"\n "
+    before = len(events(r))
+    if publication == "native":
+        written = [accepted(write, r, data) for data in documents]
+    else:
+        directory = store(r, list(reversed(documents)))
+        code, out, err = invoke(r, directory, heads=[r.subject.head, "b" * 40])
+        assert code == 0 and f"written={len(documents)}" in out, err
+        written = [e for e in events(r) if e.kind == "review.receipt"]
+    first, source, prior, current = written[0], written[-3], written[-2], written[-1]
+    assert current.item_id == ITEM
+    assert current.payload["prior_receipt"] == prior.id
+    assert current.payload["findings"] == [{
+        "id": "moved.py:19#" + first.payload["findings"][0]["id"].rsplit("#", 1)[1],
+        "cell": "block", "carried_from": source.id}]
+    assert current.payload["open_bugs"] == 1 and prior.payload["open_bugs"] == 0
+    assert (current.payload["lane"], current.payload["round"], current.payload["head"]) == (
+        "sol", 3, r.subject.head)
+    assert prior.payload["supersedes"] == source.id
+    for event, data in zip(written, documents):
+        assert_inline(r, event, data)
+    assert [e.kind for e in events(r)[before:]] == ["doc.attached", "review.receipt"] * len(documents)
+    before_retry = events(r)
+    if publication == "native":
+        from review_gate.receipt_writer import write_receipt
+        retry = accepted(write_receipt, documents[-1], records=r.port, store_check=r.store.check)
+        assert retry.event.id == current.id and retry.appended is False
+    else:
+        code, out, err = invoke(r, directory, heads=[r.subject.head, "b" * 40])
+        assert code == 0 and "written=0" in out, err
+    assert events(r) == before_retry
+    other = write(r, document(r, lane="claude", served_model="claude-opus-x"))
+    assert {identity[0] for identity in accepted(r.port.receipts, r.subject, ITEM)[0]} == {
+        current.id, other.id}
+    origin = first.payload["findings"][0]["id"]
+    with pytest.raises(Refusal) as exc:
+        r.port.open_bugs(r.subject, ITEM)
+    assert exc.value.name == "open_bug_unwaived" and exc.value.detail.startswith(origin + ":")
+    grant = waiver_grant_id(r.subject.repo, r.subject.number, origin)
+    r.grant(grant)
+    proof = accepted(r.port.open_bugs, r.subject, ITEM)
+    assert proof[1][0][0] == origin
+
+
+@pytest.mark.parametrize("publication", ["native", "import"])
+@pytest.mark.parametrize("defect", ["residual-of", "root", "list", "nit", "implicit-root"])
+def test_bridge_requires_exact_own_fixed_block(ledger_rig, publication, defect):
+    from test_receipt_import import events, invoke, store
+    r = ledger_rig
+    documents = settled_documents(r)
+    for data in documents[:-1]:
+        write(r, data)
+    current = json.loads(documents[-1])
+    entry = current["findings"][0]
+    if defect == "residual-of":
+        entry["residual_of"] = "unrelated.py:1@" + "0" * 16
+    elif defect == "root":
+        entry["residual_root"] = "unrelated.py:1@" + "0" * 16
+    elif defect == "list":
+        current["blocks_carried"], current["findings"] = [entry], []
+    elif defect == "nit":
+        entry["cell"] = "nit"
+        entry["breaks"] = "docs"
+        current["cells"] = {"block": 0, "harden": 0, "nit": 1}
+        current["open_bugs"] = 0
+    else:
+        del entry["residual_root"]
+    name = "receipt_document_shape" if defect == "implicit-root" else "receipt_carried_root_missing"
+    data = json.dumps(current).encode()
+    before = events(r)
+    if publication == "native":
+        refused(r, name, data)
+    else:
+        directory = store(r, [document(r, lane="aaa"), data])
+        code, _, err = invoke(r, directory)
+        assert code == 2 and err.startswith(name + ":"), err
+    assert events(r) == before, "provenance refusal appended evidence"
+
+
+@pytest.mark.parametrize("publication", ["native", "import"])
+@pytest.mark.parametrize("defect,name", [
+    ("source-lane", "receipt_carried_root_missing"),
+    ("source-round", "receipt_carried_root_missing"),
+    ("source-head", "receipt_carried_root_missing"),
+    ("source-repo", "receipt_carried_root_missing"),
+    ("source-pr", "receipt_carried_root_missing"),
+    ("source-projection", "receipt_document_inconsistent"),
+    ("supersedes", "receipt_sibling_chain_invalid"),
+    ("digest", "receipt_sibling_chain_invalid"),
+    ("partition", "receipt_settlement_invalid"),
+    ("settle-root", "receipt_settlement_invalid"),
+    ("raised-witness", "receipt_settlement_invalid"),
+])
+def test_bridge_binds_selected_ancestry_before_writing(ledger_rig, publication, defect, name):
+    from test_ledger_records import corrupt_event, replace_runner_document
+    from test_receipt_import import events, invoke, store
+    r = ledger_rig
+    documents = settled_documents(r)
+    if defect == "settle-root":
+        # A second real raised root keeps the raised-witness check satisfied
+        # when only settle.root equality is mutated.
+        first_doc = json.loads(documents[0])
+        other = dict(first_doc["findings"][0], file="other.py", description="Another raised root")
+        first_doc["findings"].append(other)
+        first_doc["cells"]["block"] = first_doc["open_bugs"] = 2
+        documents[0] = json.dumps(first_doc).encode()
+        first_digest = hashlib.sha256(documents[0]).hexdigest()
+        source_doc = json.loads(documents[1])
+        source_doc["prior_receipt"]["sha256"] = first_digest
+        documents[1] = json.dumps(source_doc).encode()
+        prior_doc = json.loads(documents[2])
+        prior_doc["prior_receipt"]["sha256"] = first_digest
+        prior_doc["settled_from"]["sha256"] = hashlib.sha256(documents[1]).hexdigest()
+        documents[2] = json.dumps(prior_doc).encode()
+    first, source, prior = [write(r, data) for data in documents[:-1]]
+    if defect.startswith("source-"):
+        key = defect.removeprefix("source-")
+        changes = {"lane": "foreign", "round": 9, "head": "c" * 40,
+                   "repo": "foreign/repo", "pr": 99,
+                   "projection": None}
+        payload = dict(source.payload)
+        if key == "projection":
+            payload["requested_model"] = "different-model"
+        else:
+            payload[key] = changes[key]
+        corrupt_event(r, source.id, payload=payload)
+    elif defect == "supersedes":
+        corrupt_event(r, prior.id, payload=dict(prior.payload, supersedes=first.id))
+    else:
+        value = json.loads(documents[-2])
+        if defect == "digest":
+            value["settled_from"]["sha256"] = first.payload["doc_sha256"]
+        elif defect == "partition":
+            value["fixed_by_delta"][0]["extra"] = "Not present in the source entry"
+        elif defect == "settle-root":
+            from test_receipt_runner_documents import root
+            value["fixed_by_delta"][0]["settle"]["root"] = root(
+                other["file"], other["line"], other["description"])
+        else:
+            value["fixed_by_delta"][0]["settle"]["raised_head"] = "c" * 40
+        replace_runner_document(r, prior, value)
+        documents[-1] = json.dumps(dict(json.loads(documents[-1]),
+            prior_receipt={"sha256": hashlib.sha256(json.dumps(value).encode()).hexdigest()})).encode()
+    before = events(r)
+    if publication == "native":
+        refused(r, name, documents[-1])
+    else:
+        directory = store(r, [document(r, lane="aaa"), documents[-1]])
+        code, _, err = invoke(r, directory)
+        assert code == 2 and err.startswith(name + ":"), err
+    assert events(r) == before, "ancestry refusal appended evidence"
+
+
+@pytest.mark.parametrize("defect", ["missing", "duplicate", "future", "foreign-item"])
+@pytest.mark.parametrize("publication", ["native", "import"])
+def test_bridge_source_must_be_unique_earlier_item_evidence(ledger_rig, publication, defect):
+    from test_ledger_records import corrupt_event
+    from test_receipt_import import events, invoke, store
+    r = ledger_rig
+    documents = settled_documents(r)
+    first, source = [write(r, data) for data in documents[:2]]
+    other = write(r, document(r, lane="other")) if defect == "duplicate" else None
+    prior = write(r, documents[-2])
+    if defect == "duplicate":
+        corrupt_event(r, other.id, payload=dict(other.payload,
+                                               doc_sha256=source.payload["doc_sha256"]))
+    elif defect == "future":
+        # The carried graph has a forward edge to its own settled successor.
+        findings = [dict(f, carried_from=prior.id) for f in source.payload["findings"]]
+        corrupt_event(r, source.id, payload=dict(source.payload, findings=findings))
+    else:
+        if defect == "foreign-item":
+            from ledger import open_ledger
+            from ledger.receipts import write_receipt
+            foreign = "it-foreign"
+            r.append("item.created", {"type": "ticket", "title": "Foreign item"}, item=foreign)
+            r.append("item.linked", {"rel": "pr", "target": "https://github.com/foreign/repo/pull/99"},
+                     item=foreign)
+            fields = {k: v for k, v in source.payload.items() if k != "doc_sha256"}
+            fields.update(repo="foreign/repo", pr=99, lane="foreign", round=1)
+            fields.pop("prior_receipt")
+            fields["findings"] = [dict(id=f["id"], cell=f["cell"]) for f in fields["findings"]]
+            with open_ledger(r.db, create=False) as lg:
+                write_receipt(lg, foreign, fields, documents[1])
+        corrupt_event(r, source.id, kind="review.note")
+    before = events(r)
+    if publication == "native":
+        refused(r, "receipt_carried_root_missing", documents[-1])
+    else:
+        code, _, err = invoke(r, store(r, [document(r, lane="aaa"), documents[-1]]))
+        assert code == 2 and err.startswith("receipt_carried_root_missing:"), err
+    assert events(r) == before
+
+
+@pytest.mark.parametrize("publication", ["native", "import"])
+def test_fixed_witness_count_rejects_planted_duplicate_source(ledger_rig, publication):
+    """S14: duplicate identities cannot be published, so plant store damage."""
+    from test_ledger_records import replace_runner_document
+    from test_receipt_import import events, invoke, store
+    r = ledger_rig
+    documents = settled_documents(r)
+    _, source, prior = [write(r, data) for data in documents[:-1]]
+    source_doc = json.loads(documents[1])
+    source_doc["blocks_carried"] *= 2
+    source_doc["cells"]["block"] = source_doc["open_bugs"] = 2
+    replace_runner_document(r, source, source_doc)
+    prior_doc = json.loads(documents[-2])
+    prior_doc["fixed_by_delta"] *= 2
+    prior_doc["settled_from"]["sha256"] = hashlib.sha256(json.dumps(source_doc).encode()).hexdigest()
+    replace_runner_document(r, prior, prior_doc)
+    current = json.loads(documents[-1])
+    current["prior_receipt"]["sha256"] = hashlib.sha256(json.dumps(prior_doc).encode()).hexdigest()
+    data = json.dumps(current).encode()
+    before = events(r)
+    if publication == "native":
+        with pytest.raises(Refusal) as exc:
+            write(r, data)
+        assert exc.value.name == "receipt_carried_root_missing", exc.value.line()
+        assert exc.value.detail == "fixed root must have exactly one witness"
+    else:
+        code, _, err = invoke(r, store(r, [document(r, lane="aaa"), data]))
+        assert code == 2 and err == (
+            "receipt_carried_root_missing: fixed root must have exactly one witness\n"), err
+    assert events(r) == before, "ambiguous fixed witness appended evidence"
+
+
+@pytest.mark.parametrize("publication", ["native", "import"])
+def test_fixed_witness_count_rejects_zero_without_searching_old_roots(ledger_rig, publication):
+    from test_receipt_import import events, invoke, store
+    from test_receipt_runner_documents import cells, root
+    r = ledger_rig
+    documents = settled_documents(r)
+    first = json.loads(documents[0])
+    old = dict(first["findings"][0], file="older.py", description="An older distinct root")
+    first["findings"].append(old)
+    first["cells"]["block"] = first["open_bugs"] = 2
+    documents[0] = json.dumps(first).encode()
+    source = json.loads(documents[1])
+    source["prior_receipt"]["sha256"] = hashlib.sha256(documents[0]).hexdigest()
+    documents[1] = json.dumps(source).encode()
+    prior = json.loads(documents[2])
+    prior["prior_receipt"]["sha256"] = hashlib.sha256(documents[0]).hexdigest()
+    prior["settled_from"]["sha256"] = hashlib.sha256(documents[1]).hexdigest()
+    documents[2] = json.dumps(prior).encode()
+    current = json.loads(documents[3])
+    current["prior_receipt"]["sha256"] = hashlib.sha256(documents[2]).hexdigest()
+    current["findings"] = [dict(old, residual_of=root(old["file"], old["line"], old["description"]),
+                                residual_root=root(old["file"], old["line"], old["description"]))]
+    current["cells"] = cells(block=1)
+    documents[3] = json.dumps(current).encode()
+    for data in documents[:-1]:
+        write(r, data)
+    before = events(r)
+    if publication == "native":
+        with pytest.raises(Refusal) as exc:
+            write(r, documents[-1])
+        assert (exc.value.name, exc.value.detail) == (
+            "receipt_carried_root_missing", "fixed root must have exactly one witness")
+    else:
+        code, _, err = invoke(r, store(r, [document(r, lane="aaa"), documents[-1]]))
+        assert code == 2 and err == (
+            "receipt_carried_root_missing: fixed root must have exactly one witness\n"), err
+    assert events(r) == before
+
+
+@pytest.mark.parametrize("publication", ["native", "import"])
+def test_two_fixed_entries_on_one_root_with_distinct_toolkit_ids_are_valid(ledger_rig, publication):
+    from test_receipt_import import events, invoke, store
+    from test_receipt_runner_documents import root
+    from test_settlement import settled
+    r = ledger_rig
+    documents = settled_documents(r)
+    source = json.loads(documents[1])
+    bug = source["blocks_carried"][0]
+    full_root = root(bug["file"], bug["line"], bug["description"])
+    source["blocks_carried"].append(dict(bug, line=11, description="Another carried location",
+                                         residual_root=full_root))
+    source["cells"]["block"] = source["open_bugs"] = 2
+    documents[1] = json.dumps(source).encode()
+    prior = settled(source)
+    prior["settled_from"]["sha256"] = hashlib.sha256(documents[1]).hexdigest()
+    documents[2] = json.dumps(prior).encode()
+    current = json.loads(documents[-1])
+    current["prior_receipt"]["sha256"] = hashlib.sha256(documents[2]).hexdigest()
+    documents[-1] = json.dumps(current).encode()
+    if publication == "native":
+        written = [accepted(write, r, data) for data in documents]
+    else:
+        code, out, err = invoke(r, store(r, documents), heads=[r.subject.head, "b" * 40])
+        assert code == 0 and "written=4" in out, err
+        written = [e for e in events(r) if e.kind == "review.receipt"]
+    first, source_event, prior_event, current_event = written
+    assert len(source_event.payload["findings"]) == 2
+    assert {f["carried_from"] for f in source_event.payload["findings"]} == {first.id}
+    assert current_event.payload["prior_receipt"] == prior_event.id
+    assert current_event.payload["findings"][0]["carried_from"] == source_event.id
+    assert current_event.payload["open_bugs"] == 1 and prior_event.payload["open_bugs"] == 0
+    for event, data in zip(written, documents):
+        assert_inline(r, event, data)
+
+
+
+@pytest.mark.parametrize("publication", ["native", "import"])
+def test_crossed_identity_and_root_is_not_one_fixed_witness(ledger_rig, publication):
+    """A settlement of two roots must not bind a re-raise that names one id and the other root."""
+    from test_receipt_import import events, invoke, store
+    from test_receipt_runner_documents import cells, entry, root
+    from test_settlement import settled
+    r = ledger_rig
+    origin = entry("Synthetic bound check", "block", path="sample.py", line=10, evidence="probed")
+    other = entry("Other fixed block", "block", path="other.py", line=20, evidence="probed")
+    first = document(r, reviewed_head="b" * 40, findings=[origin, other],
+                     cells=cells(block=2), open_bugs=2)
+    source = document(r, round=2, prior_receipt={"sha256": hashlib.sha256(first).hexdigest()},
+                      blocks_carried=[origin, other], reconcile_base="b" * 40,
+                      cells=cells(block=2), open_bugs=2)
+    prior = settled(json.loads(source))
+    prior["settled_from"]["sha256"] = hashlib.sha256(source).hexdigest()
+    prior_data = json.dumps(prior).encode()
+    for data in (first, source, prior_data):
+        write(r, data)
+    crossed = dict(file="moved.py", line=19, description="Synthetic regression", cell="block",
+                   reach="lane", breaks="gate", evidence="probed",
+                   residual_of=root(origin["file"], origin["line"], origin["description"]),
+                   residual_root=root(other["file"], other["line"], other["description"]))
+    data = document(r, round=3, prior_receipt={"sha256": hashlib.sha256(prior_data).hexdigest()},
+                    findings=[crossed], cells=cells(block=1), open_bugs=1)
+    before = events(r)
+    expected = "receipt_carried_root_missing: fixed root must have exactly one witness"
+    if publication == "native":
+        with pytest.raises(Refusal) as exc:
+            write(r, data)
+        assert exc.value.line() == expected
+    else:
+        code, _, err = invoke(r, store(r, [data]), heads=[r.subject.head])
+        assert (code, err) == (2, expected + "\n"), err
+    assert events(r) == before, "crossed witness refusal appended evidence"
+
+
+def publication_refusal(r, publication, data, expected):
+    """The whole public diagnostic, and no document or receipt append."""
+    from test_receipt_import import events, invoke, store
+    before = events(r)
+    if publication == "native":
+        with pytest.raises(Refusal) as exc:
+            write(r, data)
+        assert exc.value.line() == expected
+    else:
+        code, _, err = invoke(r, store(r, [document(r, lane="aaa"), data]))
+        assert (code, err) == (2, expected + "\n")
+    assert events(r) == before, "refusal appended evidence"
+
+
+@pytest.mark.parametrize("publication", ["native", "import"])
+def test_withdrawn_origin_waiver_does_not_approve_a_bridge(ledger_rig, publication):
+    from review_gate.records import waiver_grant_id
+    from test_receipt_import import events, invoke, store
+    r = ledger_rig
+    documents = settled_documents(r)
+    if publication == "native":
+        written = [write(r, data) for data in documents]
+    else:
+        code, _, err = invoke(r, store(r, documents), heads=[r.subject.head, "b" * 40])
+        assert code == 0, err
+        written = [e for e in events(r) if e.kind == "review.receipt"]
+    write(r, document(r, lane="claude", served_model="claude-opus-x"))
+    origin = written[0].payload["findings"][0]["id"]
+    grant = waiver_grant_id(r.subject.repo, r.subject.number, origin)
+    r.grant(grant)
+    r.grant(grant, label="withdrawn")
+    with pytest.raises(Refusal) as exc:
+        r.port.open_bugs(r.subject, ITEM)
+    assert exc.value.name == "open_bug_unwaived" and exc.value.detail.startswith(origin + ":")
+
+
+@pytest.mark.parametrize("publication", ["native", "import"])
+def test_active_broken_root_cannot_rescue_from_unrelated_settlement(ledger_rig, publication):
+    from test_ledger_records import corrupt_event
+    from test_receipt_runner_documents import cells
+    r = ledger_rig
+    documents = settled_documents(r)
+    current = [write(r, data) for data in documents][-1]
+    findings = [dict(f, carried_from=999999) for f in current.payload["findings"]]
+    corrupt_event(r, current.id, payload=dict(current.payload, findings=findings))
+    data = document(r, round=4, prior_receipt={"sha256": current.payload["doc_sha256"]},
+                    blocks_carried=json.loads(documents[-1])["findings"],
+                    cells=cells(block=1), open_bugs=1)
+    publication_refusal(r, publication, data,
+                        "receipt_carried_root_missing: " + findings[0]["id"])
+
+
+@pytest.mark.parametrize("publication", ["native", "import"])
+def test_same_pr_source_on_foreign_item_is_not_evidence(ledger_rig, publication):
+    """Plant item-only damage: repo, PR, bytes and all links stay unchanged."""
+    import sqlite3
+    from test_ledger_records import corrupt_event
+    r = ledger_rig
+    documents = settled_documents(r)
+    _, source, _ = [write(r, data) for data in documents[:-1]]
+    r.append("item.created", {"type": "ticket", "title": "Foreign item"}, item="it-foreign")
+    # Use the existing damage helper to remove append-only triggers first.
+    corrupt_event(r, source.id, payload=source.payload)
+    with sqlite3.connect(r.db) as conn:
+        conn.execute("UPDATE events SET item_id=? WHERE id=?", ("it-foreign", source.id))
+    publication_refusal(r, publication, documents[-1],
+        "receipt_carried_root_missing: document digest must resolve exactly once on this item")
+
+
+@pytest.mark.parametrize("publication", ["native", "import"])
+def test_missing_canonical_prior_never_infers_an_older_root(ledger_rig, publication):
+    r = ledger_rig
+    documents = settled_documents(r)
+    for data in documents[:-1]:
+        write(r, data)
+    current = json.loads(documents[-1])
+    current["prior_receipt"]["sha256"] = "f" * 64
+    publication_refusal(r, publication, json.dumps(current).encode(),
+        "receipt_prior_mismatch: document digest must resolve exactly once on this item")
+
+
+@pytest.mark.parametrize("publication", ["native", "import"])
+@pytest.mark.parametrize("form,name", [
+    ("group", "receipt_settlement_group_unsupported"),
+    ("reparse-source", "receipt_reparse_unsupported"),
+    ("reparse-prior", "receipt_reparse_unsupported"),
+])
+def test_bridge_rejects_unsupported_selected_chain_forms(ledger_rig, publication, form, name):
+    from test_ledger_records import replace_runner_document
+    r = ledger_rig
+    documents = settled_documents(r)
+    _, source, prior = [write(r, data) for data in documents[:-1]]
+    source_doc, prior_doc = json.loads(documents[1]), json.loads(documents[-2])
+    if form == "group":
+        prior_doc["fixed_by_delta"][0]["settle"]["group"] = "unsupported"
+    elif form == "reparse-source":
+        source_doc["reparsed_from"] = {"sha256": "f" * 64}
+        replace_runner_document(r, source, source_doc)
+        prior_doc["settled_from"]["sha256"] = hashlib.sha256(json.dumps(source_doc).encode()).hexdigest()
+    else:
+        prior_doc["reparsed_from"] = {"sha256": "f" * 64}
+    replace_runner_document(r, prior, prior_doc)
+    current = json.loads(documents[-1])
+    current["prior_receipt"]["sha256"] = hashlib.sha256(json.dumps(prior_doc).encode()).hexdigest()
+    target = source if form == "reparse-source" else prior
+    publication_refusal(r, publication, json.dumps(current).encode(),
+                        f"{name}: {target.id} " + ("group" if form == "group" else "reparse"))
+
+
+@pytest.mark.parametrize("publication", ["native", "import"])
+def test_source_with_fixed_entries_refuses_chained_settlement_on_clean_store(ledger_rig, publication):
+    """S34 reaches the fixed_by_delta half through real writer publication."""
+    from test_settlement import settled
+    r = ledger_rig
+    documents = settled_documents(r)
+    source_doc = json.loads(documents[1])
+    source_doc["fixed_by_delta"] = [json.loads(documents[2])["fixed_by_delta"][0]]
+    documents[1] = json.dumps(source_doc).encode()
+    prior_doc = settled(source_doc)
+    prior_doc["settled_from"]["sha256"] = hashlib.sha256(documents[1]).hexdigest()
+    documents[2] = json.dumps(prior_doc).encode()
+    _, _, prior = [write(r, data) for data in documents[:-1]]
+    current = json.loads(documents[-1])
+    current["prior_receipt"]["sha256"] = hashlib.sha256(documents[2]).hexdigest()
+    publication_refusal(r, publication, json.dumps(current).encode(),
+                        f"receipt_settlement_invalid: {prior.id} chained")
+
+
+@pytest.mark.parametrize("publication", ["native", "import"])
+def test_second_settlement_refuses_at_sibling_grammar(ledger_rig, publication):
+    r = ledger_rig
+    documents = settled_documents(r)
+    _, _, prior = [write(r, data) for data in documents[:-1]]
+    second_doc = dict(json.loads(documents[2]),
+                      settled_from={"sha256": prior.payload["doc_sha256"]})
+    second_data = json.dumps(second_doc).encode()
+    second = write(r, second_data)
+    current = json.loads(documents[-1])
+    current["prior_receipt"]["sha256"] = hashlib.sha256(second_data).hexdigest()
+    publication_refusal(r, publication, json.dumps(current).encode(),
+                        f"receipt_sibling_chain_invalid: {second.id} grammar")
+
+
+@pytest.mark.parametrize("publication", ["native", "import"])
+def test_bridge_reader_hardening_uses_exact_origin_child(ledger_rig, publication):
+    from test_receipt_import import events, invoke, store
+    from test_receipt_runner_documents import follow_ups
+    from test_settlement import settled
+    r = ledger_rig
+    documents = settled_documents(r)
+    first_doc = json.loads(documents[0])
+    harden = dict(first_doc["findings"][0], cell="harden", breaks="avail", line=20,
+                  description="Independent hardening root")
+    first_doc["findings"].append(harden)
+    first_doc["cells"]["harden"] = 1
+    documents[0] = json.dumps(first_doc).encode()
+    source_doc = json.loads(documents[1])
+    source_doc["prior_receipt"]["sha256"] = hashlib.sha256(documents[0]).hexdigest()
+    source_doc["hardened_carried"] = [harden]
+    documents[1] = json.dumps(source_doc).encode()
+    prior_doc = settled(source_doc)
+    prior_doc["resolved_carried"] = []
+    prior_doc["settled_from"]["sha256"] = hashlib.sha256(documents[1]).hexdigest()
+    documents[2] = json.dumps(prior_doc).encode()
+    current = json.loads(documents[-1])
+    current["prior_receipt"]["sha256"] = hashlib.sha256(documents[2]).hexdigest()
+    current["hardened_carried"] = prior_doc["hardened_carried"]
+    current["cells"]["harden"] = 0
+    documents[-1] = json.dumps(current).encode()
+    if publication == "native":
+        written = [accepted(write, r, data) for data in documents]
+    else:
+        code, _, err = invoke(r, store(r, documents), heads=[r.subject.head, "b" * 40])
+        assert code == 0, err
+        written = [e for e in events(r) if e.kind == "review.receipt"]
+    write(r, document(r, lane="claude", served_model="claude-opus-x"))
+    origin = written[0].payload["findings"][1]["id"]
+    assert written[-1].payload["findings"][0]["carried_from"] == written[-3].id
+    with pytest.raises(Refusal) as exc:
+        r.port.hardening(r.subject, ITEM)
+    assert exc.value.name == "hardening_missing"
+    assert follow_ups(r, origin) == [(origin, [written[-2].id, written[0].id])]
+    for event, data in zip(written, documents):
+        assert_inline(r, event, data)
+
+
+@pytest.mark.parametrize("field,value", [("repo", "foreign/repo"), ("pr", 99)])
+def test_planted_foreign_source_reaches_slot_identity_guard(ledger_rig, field, value):
+    """Plant store damage and bypass the two earlier indexes, not the slot guard."""
+    from dataclasses import replace
+    from review_gate.receipt_document import derive_document
+    from review_gate.receipt_writer import VerifiedHistory, resolve_carried_sources
+    from test_ledger_records import corrupt_event
+    r = ledger_rig
+    documents = settled_documents(r)
+    first, source, prior = [write(r, data) for data in documents[:-1]]
+    foreign = replace(source, payload=dict(source.payload, **{field: value}))
+    corrupt_event(r, source.id, payload=foreign.payload)
+    history = [first, foreign, prior]
+    context = VerifiedHistory(history, dict(zip((e.id for e in history), documents[:-1])))
+    # Simulate damage past item/PR history admission and digest indexing.
+    context.digests[(prior.payload["repo"], prior.payload["pr"], source.payload["doc_sha256"])] = [foreign]
+    context.slots[context.slot(prior)] = [foreign, prior]
+    before = all_events(r)
+    with pytest.raises(Refusal) as exc:
+        resolve_carried_sources(derive_document(documents[-1]), prior, history, context)
+    assert exc.value.line() == "receipt_carried_root_missing: settlement source is not in the prior slot"
+    assert all_events(r) == before
+
+
+@pytest.mark.parametrize("publication", ["native", "import"])
+def test_import_preserves_native_bridge_dependencies_and_retries(ledger_rig, publication):
+    from test_receipt_import import events, invoke, store
+    r = ledger_rig
+    documents = settled_documents(r)
+    for data in documents[:-1]:
+        write(r, data)
+    before = events(r)
+    directory = store(r, documents)
+    if publication == "native":
+        from review_gate.receipt_writer import write_receipt
+        result = accepted(write_receipt, documents[-1], records=r.port, store_check=r.store.check)
+        assert result.appended
+        retry = accepted(write_receipt, documents[-1], records=r.port, store_check=r.store.check)
+        assert retry.event.id == result.event.id and retry.appended is False
+    else:
+        code, out, err = invoke(r, directory, heads=[r.subject.head, "b" * 40])
+        assert code == 0 and "written=1" in out, err
+        code, out, err = invoke(r, directory, heads=[r.subject.head, "b" * 40])
+        assert code == 0 and "written=0" in out, err
+    after = events(r)
+    assert after[:len(before)] == before, "recorded dependency was rewritten"
+    assert [e.kind for e in after[len(before):]] == ["doc.attached", "review.receipt"]
+
+
+def test_concurrent_exact_writer_status_is_decided_under_lock(ledger_rig, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, Lock
+    from review_gate.receipt_writer import write_receipt
+    r = ledger_rig
+    data = document(r)
+    first_read, second_read, second_admission, release = (Event() for _ in range(4))
+    mutex = Lock()
+    reads = admissions = 0
+    original_events, original_check = r.port._events, r.store.check.check
+
+    def check(paths):
+        nonlocal admissions
+        original_check(paths)
+        with mutex:
+            admissions += 1
+            if admissions == 2:
+                second_admission.set()
+
+    def snapshot(*args, **kwargs):
+        nonlocal reads
+        result = original_events(*args, **kwargs)
+        with mutex:
+            reads += 1
+            first = reads == 1
+        if first:
+            first_read.set()
+            assert release.wait(5), "first writer was not released"
+        else:
+            second_read.set()
+        return result
+
+    monkeypatch.setattr(r.store.check, "check", check)
+    monkeypatch.setattr(r.port, "_events", snapshot)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(write_receipt, data, records=r.port, store_check=r.store.check)
+        assert first_read.wait(5), "first writer did not read"
+        second = pool.submit(write_receipt, data, records=r.port, store_check=r.store.check)
+        try:
+            assert second_admission.wait(5), "second writer did not reach admission"
+            second_read.wait(0.2)
+        finally:
+            release.set()
+        results = [first.result(timeout=5), second.result(timeout=5)]
+    assert results[0].event.id == results[1].event.id
+    assert [result.appended for result in results] == [True, False]
+    assert [e.kind for e in all_events(r) if e.kind in ("review.receipt", "doc.attached")] == [
+        "doc.attached", "review.receipt"]
+
+
+@pytest.mark.parametrize("publication", ["native", "import"])
+@pytest.mark.parametrize("damage,name", [
+    ("bytes", "receipt_doc_altered"), ("path", "receipt_doc_not_inline"),
+    ("missing", "receipt_doc_missing"),
+])
+def test_bridge_ancestor_attachment_must_be_verified_inline(ledger_rig, publication, damage, name):
+    import base64
+    from ledger.store import open_ledger_readonly
+    from test_ledger_records import corrupt_event
+    r = ledger_rig
+    documents = settled_documents(r)
+    _, source, _ = [write(r, data) for data in documents[:-1]]
+    with open_ledger_readonly(r.db) as lg:
+        attachment = next(e for e in lg.events(kind="doc.attached")
+                          if e.payload["sha256"] == source.payload["doc_sha256"])
+    payload = dict(attachment.payload)
+    if damage == "bytes":
+        payload["content_b64"] = base64.b64encode(documents[1] + b"\n").decode()
+    elif damage == "missing":
+        payload["role"] = "other"
+    else:
+        from pathlib import Path
+        root = Path(str(r.db) + ".documents")
+        root.mkdir()
+        (root / "source.json").write_bytes(documents[1])
+        payload.pop("content_b64")
+        payload["path"] = "source.json"
+    corrupt_event(r, attachment.id, payload=payload)
+    publication_refusal(r, publication, documents[-1], f"{name}: {source.id}")
+
+
+@pytest.mark.parametrize("publication", ["native", "import"])
+def test_only_origin_standing_waiver_approves_a_bridge(ledger_rig, publication):
+    from review_gate.records import waiver_grant_id
+    from test_receipt_import import events, invoke, store
+    r = ledger_rig
+    documents = settled_documents(r)
+    if publication == "native":
+        written = [write(r, data) for data in documents]
+    else:
+        code, _, err = invoke(r, store(r, documents), heads=[r.subject.head, "b" * 40])
+        assert code == 0, err
+        written = [e for e in events(r) if e.kind == "review.receipt"]
+    write(r, document(r, lane="claude", served_model="claude-opus-x"))
+    origin = written[0].payload["findings"][0]["id"]
+    r.grant(waiver_grant_id(r.subject.repo, r.subject.number, origin))
+    proof = accepted(r.port.open_bugs, r.subject, ITEM)
+    assert proof[1][0][0] == origin
+    assert [e[0] for e in proof[1][0][1]] == [written[-3].id, written[0].id]
+
+
+@pytest.mark.parametrize("publication", ["native", "import"])
+def test_two_active_nits_share_one_origin_without_fixed_witness(ledger_rig, publication):
+    from test_receipt_import import events, invoke, store
+    from test_receipt_runner_documents import cells, entry, moved
+    r = ledger_rig
+    nit = entry("Synthetic nit origin", "nit", line=40)
+    first_data = document(r, findings=[nit], cells=cells(nit=1))
+    second_data = document(r, round=2,
+        prior_receipt={"sha256": hashlib.sha256(first_data).hexdigest()},
+        nits_carried=[moved(nit, "nit", 41), moved(nit, "nit", 42)])
+    third_data = document(r, round=3,
+        prior_receipt={"sha256": hashlib.sha256(second_data).hexdigest()},
+        nits_carried=[moved(nit, "nit", 43)])
+    documents = [first_data, second_data, third_data]
+    if publication == "native":
+        written = [accepted(write, r, data) for data in documents]
+    else:
+        code, _, err = invoke(r, store(r, documents))
+        assert code == 0, err
+        written = [e for e in events(r) if e.kind == "review.receipt"]
+    first, second, third = written
+    assert len(second.payload["findings"]) == 2
+    assert third.payload["findings"][0]["cell"] == "nit"
+    assert third.payload["findings"][0]["carried_from"] == second.id
+    assert third.payload["open_bugs"] == 0
+    from review_gate.carried_root import carried_origin
+    origin, history = carried_origin(third.payload["findings"][0], written)
+    assert origin == first.payload["findings"][0]["id"]
+    assert [e.id for e in history] == [second.id, first.id]
+    for event, data in zip(written, documents):
+        assert_inline(r, event, data)
+
+@pytest.mark.parametrize("publication", ["native", "import"])
+def test_planted_forward_carry_reaches_nondecreasing_walk_cache(ledger_rig, publication):
+    """S26: a planted forward edge reaches bind only through the walk cache.
+
+    Three rounds of one carried block are written normally. The middle receipt's
+    stored carried_from is then pointed at the third, and the third's carried_from
+    is removed. A new carried publication whose prior is that middle receipt fills
+    the unbounded walk cache with the forward edge; bind reuses the cache and must
+    refuse before appending.
+    """
+    from test_ledger_records import corrupt_event
+    from test_receipt_import import events, invoke, store
+    from test_receipt_runner_documents import cells, entry, moved
+    r = ledger_rig
+    bug = entry("Walk cache block", "block")
+    first_data = document(r, findings=[bug], cells=cells(block=1), open_bugs=1)
+    second_data = document(r, round=2,
+                           prior_receipt={"sha256": hashlib.sha256(first_data).hexdigest()},
+                           blocks_carried=[moved(bug, "block", 2)], cells=cells(block=1), open_bugs=1)
+    third_data = document(r, round=3,
+                          prior_receipt={"sha256": hashlib.sha256(second_data).hexdigest()},
+                          blocks_carried=[moved(bug, "block", 3)], cells=cells(block=1), open_bugs=1)
+    first, second, third = [write(r, data) for data in (first_data, second_data, third_data)]
+    assert second.payload["findings"][0]["carried_from"] == first.id
+    assert third.payload["findings"][0]["carried_from"] == second.id
+    middle = dict(second.payload)
+    middle["findings"] = [dict(finding, carried_from=third.id) for finding in middle["findings"]]
+    corrupt_event(r, second.id, payload=middle)
+    tail = dict(third.payload)
+    tail["findings"] = [{key: value for key, value in finding.items() if key != "carried_from"}
+                        for finding in tail["findings"]]
+    corrupt_event(r, third.id, payload=tail)
+    data = document(r, round=3, reviewed_head="c" * 40,
+                    prior_receipt={"sha256": second.payload["doc_sha256"]},
+                    blocks_carried=[moved(bug, "block", 4)], cells=cells(block=1), open_bugs=1)
+    before = events(r)
+    expected = "receipt_carried_root_missing: nondecreasing receipt dependency"
+    if publication == "native":
+        with pytest.raises(Refusal) as exc:
+            write(r, data)
+        assert exc.value.line() == expected
+    else:
+        code, _, err = invoke(r, store(r, [data]), heads=["c" * 40])
+        assert (code, err) == (2, expected + "\n")
+    assert events(r) == before, "walk-cache refusal appended evidence"

@@ -587,3 +587,22 @@ def test_several_entries_at_two_hops_in_a_row_merge(ledger_rig):
     history = [third.id, second.id, first.id]
     assert waivers(r, origin) == [(origin, history)]
     assert follow_ups(r, origin) == [(origin, history)]
+
+
+@pytest.mark.parametrize("stage", ["receipts", "open_bugs", "hardening"])
+@pytest.mark.parametrize("forgery", ["older", "removed"])
+def test_plain_reraise_projection_cannot_choose_an_older_matching_source(ledger_rig, stage, forgery):
+    from test_ledger_records import corrupt_event
+    from test_receipt_writer import settled_documents
+    r = ledger_rig
+    first, source, prior, current = [write(r, data) for data in settled_documents(r)]
+    write(r, other_lane(r))
+    # Both first and source hold the root. Only the canonical settlement source
+    # is authorized by the bytes; the event-only root walker cannot distinguish.
+    forged = [{k: v for k, v in f.items() if k != "carried_from"}
+              if forgery == "removed" else dict(f, carried_from=first.id)
+              for f in current.payload["findings"]]
+    corrupt_event(r, current.id, payload=dict(current.payload, findings=forged))
+    with pytest.raises(Refusal) as exc:
+        getattr(r.port, stage)(r.subject, ITEM)
+    assert (exc.value.name, exc.value.detail) == ("receipt_document_inconsistent", str(current.id))

@@ -10,6 +10,8 @@
 - Correct the 0.4.1 rerun entry: a nonfailed predecessor refuses `receipt_rerun_verdict_forbidden`. Indexed import neither repairs repeated paths nor infers missing paths or rerun markers.
 - Correct the 0.4.1 merge-port scope and README: any current-head receipt containing immediate or inherited `rerun_of` provenance refuses the whole decision with `receipt_settlement_unsupported`, even outside a deciding slot. Verified settlement and adjudication chains without reruns continue to decide.
 - Test that the package's `__version__` matches the version in `pyproject.toml`.
+- Preserve the canonical settled prior when an own residual block re-raises an explicitly fixed root. Resolve its carried source only through byte-verified same-item settlement lineage, validate every branch and historical projection, and retain origin waiver/hardening identities.
+- Share verified-source preparation across native writes, reader binding, import preflight and real-id append. Plain carried deciding receipts cannot bypass projection binding by removing their stored carried links; imports reject foreseeable deeper provenance defects before any append.
 
 ## 0.4.2 — 2026-12-01
 
