@@ -33,7 +33,7 @@ def record(ledger_rig, monkeypatch, capsys):
         buffer = io.BytesIO(data)
         monkeypatch.setattr("sys.stdin", io.TextIOWrapper(buffer))
         policy_args = ["--guard-patterns", str(policy)] if os.environ.get("LEDGER_DB") else []
-        code = cli.main([*argv, *policy_args])
+        code = cli.main([argv[0], *policy_args, *argv[1:]])
         captured = capsys.readouterr()
         return Run(code, captured.out, captured.err, buffer)
     return go
@@ -224,6 +224,23 @@ def test_record_near_misses_read_nothing_and_write_nothing(ledger_rig, record, a
     assert done.err.startswith(name), done.err
     assert done.stdin.tell() == 0, "a near miss read standard input"
     assert len(events(ledger_rig)) == before
+
+
+def test_record_guard_option_after_end_marker_stays_unconsumed(ledger_rig, monkeypatch, capsys):
+    r = ledger_rig
+    policy = r.db.parent / "guards.json"
+    policy.write_text(json.dumps({"version": 1, "patterns": ["src/core/*.py"]}))
+    monkeypatch.setenv("LEDGER_DB", str(r.db))
+    buffer = io.BytesIO(document(r))
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(buffer))
+    before = len(events(r))
+
+    assert cli.main(["record", "--", "--guard-patterns", str(policy)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("guard_set_missing:"), captured.err
+    assert buffer.tell() == 0
+    assert len(events(r)) == before
 
 
 def test_the_parser_takes_exactly_the_bare_verb():

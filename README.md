@@ -46,14 +46,20 @@ derivation and preparation take the same `guard_patterns` keyword. Omission refu
 Patterns match case-insensitively by segment: `*` stays within a segment and `**` spans
 zero or more segments. No guard data or static floor ships with review-gate.
 With a ledger database, `check`, `record` and `import` require `--guard-patterns FILE`;
-omission refuses `guard_set_missing`. The option works before or after the verb's other
-options. `check` remains a read-only diagnostic when the option is supplied.
+omission refuses `guard_set_missing`. Both `--guard-patterns FILE` and
+`--guard-patterns=FILE` work before or after the verb's other options, but not after
+`--` or as another option's value. `check` remains a read-only diagnostic when the
+option is supplied.
 The file is a JSON object such as `{"version": 1, "patterns": ["docs/**", "src/core/*.py"]}`;
 extra keys are ignored. An unreadable file refuses `guard_file_unreadable`; invalid JSON,
 object shape, version or patterns refuse `guard_file_malformed`, all with exit 2.
 Library policy must be a list or tuple of strings, otherwise `guard_set_malformed`.
-Locators are casefolded and normalized by POSIX path rules before matching. Empty,
-absolute and above-root locators also match their original spelling, failing closed.
+Patterns and locators are casefolded. A pattern matches under its written or its
+POSIX-normalized spelling against the locator's written or normalized spelling.
+Pattern normalization preserves `**` segments and never turns a non-empty pattern
+into an empty one. Empty, absolute and above-root locators also match their original
+spelling, failing closed. This normalization is deliberately stricter than the
+toolkit's own matcher.
 
 ## Usage
 

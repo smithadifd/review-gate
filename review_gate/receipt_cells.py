@@ -54,14 +54,38 @@ def pattern_match(pattern: str, path: str) -> bool:
     return reached[len(parts)]
 
 
+def _normalized_pattern(pattern: str) -> str:
+    """POSIX normalization, with ** retained as an uncancellable segment."""
+    segments = []
+    absolute = pattern.startswith("/")
+    for segment in pattern.split("/"):
+        if segment in ("", "."):
+            continue
+        if segment == "..":
+            if segments and segments[-1] not in ("..", "**"):
+                segments.pop()
+                continue
+            if absolute and not segments:
+                continue
+        segments.append(segment)
+    prefix = ("//" if pattern.startswith("//") and not pattern.startswith("///")
+              else "/" if absolute else "")
+    return prefix + "/".join(segments) or pattern
+
+
 def guard_match(path: str, *, guard_patterns=None) -> list:
     patterns = require_guard_patterns(guard_patterns)
     folded = path.casefold()
     normalized = posixpath.normpath(folded)
-    unsafe = not folded or posixpath.isabs(folded) or normalized == ".." or normalized.startswith("../")
-    paths = (folded, normalized) if unsafe else (normalized,)
-    return [pattern for pattern in patterns
-            if any(pattern_match(pattern.casefold(), candidate) for candidate in paths)]
+    paths = (folded,) if folded == normalized else (folded, normalized)
+    matches = []
+    for pattern in patterns:
+        written = pattern.casefold()
+        normalized_pattern = _normalized_pattern(written)
+        spellings = (written,) if written == normalized_pattern else (written, normalized_pattern)
+        if any(pattern_match(spelling, candidate) for spelling in spellings for candidate in paths):
+            matches.append(pattern)
+    return matches
 
 
 def cell(reach, breaks, evidence, located, guard) -> tuple:

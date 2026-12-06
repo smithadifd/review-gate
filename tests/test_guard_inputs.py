@@ -27,10 +27,15 @@ def test_guard_locator_normalization(path):
                     guard_patterns=('src/core/*.py',)) == ('block', 'guard-file')
 
 
-@pytest.mark.parametrize('pattern', ['src/core/*.py', 'src/core/**'])
-def test_normalization_outside_guard(pattern):
+@pytest.mark.parametrize('pattern,expected', [
+    # A single star cannot span the dot-dot segment.
+    ('src/core/*.py', ('harden', None)),
+    # Double-star covers the written dot-dot path even when it normalizes outside.
+    ('src/core/**', ('block', 'guard-file')),
+])
+def test_normalization_outside_guard(pattern, expected):
     assert tag_cell(finding(file='src/core/../check.py', breaks='evidence'),
-                    guard_patterns=(pattern,)) == ('harden', None)
+                    guard_patterns=(pattern,)) == expected
 
 
 @pytest.mark.parametrize('path,patterns', [
@@ -42,6 +47,30 @@ def test_normalization_outside_guard(pattern):
 def test_unsafe_locators_match_written_and_normalized(path, patterns):
     from review_gate.receipt_cells import guard_match
     assert guard_match(path, guard_patterns=patterns) == list(patterns)
+
+
+@pytest.mark.parametrize('pattern,path,guarded', [
+    ('./src/core/*.py', './src/core/check.py', True),
+    ('./SRC/CORE/*.PY', 'src/core/check.py', True),
+    ('src//core/*.py', 'src//core/check.py', True),
+    ('src//core/*.py', 'src/core/check.py', True),
+    ('src/core/', 'src/core/', True),
+    ('src/core/', 'src/core', True),
+    ('src/core/', 'src/core/check.py', False),
+    ('src/core/', 'src/other', False),
+    ('src/other/../core/*.py', 'src/core/check.py', True),
+    ('src/core/*/../check.py', 'src/core/../../check.py', True),
+    ('src/core/../..', 'src/core/../..', True),
+    ('src/core/../..', '.', False),
+    ('src/core/**', 'src/core/check.py', True),
+    ('src/core/**', 'src/core/other/check.py', True),
+    ('src/core/**/../check.py', 'src/core/other/../check.py', True),
+    ('src/core/**/../check.py', 'src/core/check.py', False),
+])
+def test_guard_pattern_spellings(pattern, path, guarded):
+    expected = ('block', 'guard-file') if guarded else ('harden', None)
+    assert tag_cell(finding(file=path, breaks='evidence'),
+                    guard_patterns=(pattern,)) == expected
 
 
 @pytest.mark.parametrize('route', ['records', 'derive', 'writer'])
@@ -81,7 +110,7 @@ def cli_policy(ledger_rig, monkeypatch, capsys):
     monkeypatch.setattr(cli, 'LedgerRecords', partial(LedgerRecords, plugin_check=r.plugin_check))
     monkeypatch.setattr(cli, 'GhTransport', lambda executable: r.fake.transport())
     monkeypatch.setattr(cli.StoreCheck, 'shipped', lambda: r.store.check)
-    def run(verb, option=None, position='last'):
+    def run(verb, option=None, position='last', form='separate'):
         entry = finding(file='src/core/check.py', breaks='evidence', cell_reason='guard-file')
         data = document(r, findings=[entry], cells={'block': 1, 'harden': 0, 'nit': 0}, open_bugs=1)
         if verb == 'check':
@@ -101,7 +130,8 @@ def cli_policy(ledger_rig, monkeypatch, capsys):
         r.fake.set_routes(routes)
         if option is not None:
             index = 1 if position == 'first' else len(argv)
-            argv[index:index] = ['--guard-patterns', str(option)]
+            argv[index:index] = ([f'--guard-patterns={option}'] if form == 'equals'
+                                 else ['--guard-patterns', str(option)])
         code = cli.main(argv)
         captured = capsys.readouterr()
         return code, captured.out, captured.err
@@ -118,6 +148,74 @@ def test_cli_guard_option_honored(cli_policy, verb, position):
     else:
         assert code == 0, (out, err)
         assert next(e for e in events(r) if e.kind == 'review.receipt').payload['open_bugs'] == 1
+
+
+def test_cli_check_leading_dot_guard_pattern(cli_policy):
+    _, policy, run = cli_policy
+    policy.write_text(json.dumps({'version': 1, 'patterns': ['./SRC/CORE/*.PY']}))
+    code, out, err = run('check', policy)
+    assert code == 2 and err.startswith('open_bug_unwaived:'), (code, out, err)
+
+
+@pytest.mark.parametrize('verb', ['check', 'record', 'import'])
+@pytest.mark.parametrize('position', ['first', 'last'])
+def test_cli_guard_option_equals(cli_policy, verb, position):
+    r, policy, run = cli_policy
+    code, out, err = run(verb, policy, position, form='equals')
+    if verb == 'check':
+        assert code == 2 and err.startswith('open_bug_unwaived:'), (code, out, err)
+    else:
+        assert code == 0, (out, err)
+        assert next(e for e in events(r) if e.kind == 'review.receipt').payload['open_bugs'] == 1
+
+
+@pytest.mark.parametrize('verb', ['check', 'record', 'import'])
+@pytest.mark.parametrize('form', ['separate', 'equals'])
+def test_cli_guard_option_after_end_marker_is_not_consumed(cli_policy, capsys, verb, form):
+    _, policy, _ = cli_policy
+    option = ['--guard-patterns', str(policy)] if form == 'separate' else [f'--guard-patterns={policy}']
+    assert cli.main([verb, '--', *option]) == 2
+    captured = capsys.readouterr()
+    assert not captured.out and captured.err.startswith('guard_set_missing:'), captured
+
+
+@pytest.mark.parametrize('verb,value_option', [
+    ('check', '--items'), ('import', '--store'), ('import', '--pr'),
+])
+@pytest.mark.parametrize('form', ['separate', 'equals'])
+def test_cli_guard_option_as_value_is_not_consumed(cli_policy, capsys, verb, value_option, form):
+    _, policy, _ = cli_policy
+    token = '--guard-patterns' if form == 'separate' else f'--guard-patterns={policy}'
+    argv = [verb, value_option, token]
+    if form == 'separate':
+        argv.append(str(policy))
+    assert cli.main(argv) == 2
+    captured = capsys.readouterr()
+    assert not captured.out and captured.err.startswith('guard_set_missing:'), captured
+
+
+@pytest.mark.parametrize('verb,value_option,token', [
+    ('check', '--items', 'items_id_invalid'),
+    ('import', '--store', 'import_store_relative'),
+    ('import', '--pr', 'pr_url_invalid'),
+])
+def test_cli_preserves_guard_token_used_as_value(cli_policy, capsys, verb, value_option, token):
+    r, policy, _ = cli_policy
+    if verb == 'check':
+        argv = ['check', r.repo.url, r.repo.head, '--items', '--guard-patterns']
+    else:
+        argv = ['import', '--store', str(policy.parent), '--pr', r.repo.url]
+        argv[argv.index(value_option) + 1] = '--guard-patterns'
+    assert cli.main([*argv, f'--guard-patterns={policy}']) == 2
+    captured = capsys.readouterr()
+    assert not captured.out and captured.err.startswith(token + ':'), captured
+
+
+def test_cli_record_has_no_value_taking_options(cli_policy, capsys):
+    _, policy, _ = cli_policy
+    assert cli.main(['record', '--items', '--guard-patterns', str(policy)]) == 2
+    captured = capsys.readouterr()
+    assert not captured.out and captured.err.startswith('argument_unknown:'), captured
 
 
 @pytest.mark.parametrize('verb', ['check', 'record', 'import'])
@@ -242,12 +340,16 @@ def test_competing_prior_siblings_still_refuse(ledger_rig):
 
 
 @pytest.mark.parametrize('verb', ['check', 'record', 'import'])
-@pytest.mark.parametrize('shape', ['missing-value', 'duplicate'])
+@pytest.mark.parametrize('shape', ['missing-value', 'duplicate', 'empty-equals', 'mixed-duplicate'])
 def test_cli_guard_option_arity(cli_policy, verb, shape, capsys):
     _, policy, _ = cli_policy
     argv = [verb, '--guard-patterns']
     if shape == 'duplicate':
         argv.extend([str(policy), '--guard-patterns', str(policy)])
+    elif shape == 'empty-equals':
+        argv = [verb, '--guard-patterns=']
+    elif shape == 'mixed-duplicate':
+        argv.extend([str(policy), f'--guard-patterns={policy}'])
     assert cli.main(argv) == 2
     captured = capsys.readouterr()
     assert not captured.out and captured.err.startswith('guard_file_malformed:'), captured

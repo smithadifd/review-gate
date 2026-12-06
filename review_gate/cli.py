@@ -40,14 +40,25 @@ def _guard_file(argv):
     remaining = [argv[0]]
     filename = None
     index = 1
+    # Only these verb options consume the following token (not --remediation=).
+    value_options = {"check": ("--items",), "import": ("--store", "--pr"), "record": ()}[argv[0]]
     while index < len(argv):
-        if argv[index] == "--guard-patterns":
-            if filename is not None or index + 1 == len(argv):
-                refuse("guard_file_malformed", "--guard-patterns requires one file")
-            filename = argv[index + 1]
+        token = argv[index]
+        if token == "--":
+            remaining.extend(argv[index:])
+            break
+        if token in value_options:
+            remaining.extend(argv[index:index + 2])
             index += 2
+            continue
+        option, equals, value = token.partition("=")
+        if option == "--guard-patterns":
+            if filename is not None or (not equals and index + 1 == len(argv)) or (equals and not value):
+                refuse("guard_file_malformed", "--guard-patterns requires one file")
+            filename = value if equals else argv[index + 1]
+            index += 1 if equals else 2
         else:
-            remaining.append(argv[index])
+            remaining.append(token)
             index += 1
     if filename is None:
         refuse("guard_set_missing", "--guard-patterns FILE is required with a ledger database")
