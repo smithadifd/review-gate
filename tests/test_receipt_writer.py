@@ -213,7 +213,7 @@ def test_missing_database_stays_missing(ledger_rig):
     from review_gate.ledger_records import LedgerRecords
     r = ledger_rig
     absent = r.db.parent / "absent.db"
-    r.port = LedgerRecords(str(absent), plugin_check=r.plugin_check)
+    r.port = LedgerRecords(str(absent), plugin_check=r.plugin_check, guard_patterns=r.port.guard_patterns)
     with pytest.raises(Refusal) as exc:
         write(r, document(r))
     assert exc.value.name == "receipt_store_database_missing"
@@ -266,8 +266,7 @@ def test_working_directory_ledger_package_is_not_loaded(ledger_rig, tmp_path, mo
 def test_retry_with_different_attribution_refuses_by_name(ledger_rig):
     from ledger import open_ledger
     from ledger.receipts import write_receipt
-    from review_gate.receipt_document import derive_document
-    from review_gate.receipt_writer import prepare_receipt
+    from receipt_policy import derive_document, prepare_receipt
     r = ledger_rig
     data = document(r)
     fields = prepare_receipt(derive_document(data), data, [], base=r.repo.base_oid)
@@ -405,8 +404,7 @@ def test_A01_rerun_links_failed_attempt(ledger_rig):
 
 
 def prepare(r, data, history=None):
-    from review_gate.receipt_document import derive_document
-    from review_gate.receipt_writer import prepare_receipt
+    from receipt_policy import derive_document, prepare_receipt
     return prepare_receipt(derive_document(data), data,
                            receipt_events(r) if history is None else history,
                            base=r.repo.base_oid)
@@ -599,7 +597,7 @@ def test_A15_rerun_digest_shape_refuses(ledger_rig, marker):
 
 @pytest.mark.parametrize("kind", ["adjudicated", "settled", "settled-adjudicated"])
 def test_A16_inherited_marker_is_not_secondary_edge(ledger_rig, kind):
-    from review_gate.receipt_document import derive_document
+    from receipt_policy import derive_document
     r = ledger_rig
     first = write(r, failed_document(r))
     data = rerun_document(r, first, **({"verdict": "unparseable", "open_bugs": None}
@@ -1246,8 +1244,8 @@ def test_bridge_reader_hardening_uses_exact_origin_child(ledger_rig, publication
 def test_planted_foreign_source_reaches_slot_identity_guard(ledger_rig, field, value):
     """Plant store damage and bypass the two earlier indexes, not the slot guard."""
     from dataclasses import replace
-    from review_gate.receipt_document import derive_document
-    from review_gate.receipt_writer import VerifiedHistory, resolve_carried_sources
+    from receipt_policy import derive_document, VerifiedHistory
+    from review_gate.receipt_writer import resolve_carried_sources
     from test_ledger_records import corrupt_event
     r = ledger_rig
     documents = settled_documents(r)

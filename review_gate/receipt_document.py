@@ -11,7 +11,7 @@ from .grammar import parse_pr_url
 from .ledger_records import family
 from .records import waiver_grant_id
 from .refusal import refuse
-from .receipt_cells import minor_note_weight, repeat_problem, tag_cell
+from .receipt_cells import minor_note_weight, repeat_problem, require_guard_patterns, tag_cell
 
 CELLS = ("block", "harden", "nit")
 DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -119,7 +119,7 @@ def _located_key(entry):
     return None
 
 
-def _cell_agrees(entry, stored):
+def _cell_agrees(entry, stored, guard_patterns):
     reason = entry.get("cell_reason")
     tags = entry.get("reach"), entry.get("breaks"), entry.get("evidence")
     if reason in ("untagged", "tag_invalid"):
@@ -128,7 +128,7 @@ def _cell_agrees(entry, stored):
         weight, problem = minor_note_weight(entry.get("description"))
         return (stored == "nit" and tags == (None, None, None)
                 and problem is None and entry.get("weight") == weight)
-    return (stored, reason) == tag_cell(entry)
+    return (stored, reason) == tag_cell(entry, guard_patterns=guard_patterns)
 
 
 def has_repeats(doc):
@@ -137,19 +137,21 @@ def has_repeats(doc):
                for entry in doc.get(name) or [])
 
 
-def verify_repeats(doc, peers):
+def verify_repeats(doc, peers, *, guard_patterns=None):
     """Complete projection admission using independently verified store documents."""
+    require_guard_patterns(guard_patterns)
     for name in ("findings", "hardened_carried", "blocks_carried", "nits_carried"):
         for entry in doc.get(name) or []:
             if entry.get("cell_reason") == "repeat_untouched":
-                problem = repeat_problem(entry, name, doc, doc["lane"], peers)
+                problem = repeat_problem(entry, name, doc, doc["lane"], peers,
+                                         guard_patterns=guard_patterns)
                 if problem is not None:
                     refuse("receipt_contradictory", problem)
 
 
-def derive_document(data, *, peers=()):
-    derived = project_document(data)
-    verify_repeats(derived.document, peers)
+def derive_document(data, *, peers=(), guard_patterns=None):
+    derived = project_document(data, guard_patterns=guard_patterns)
+    verify_repeats(derived.document, peers, guard_patterns=guard_patterns)
     return derived
 
 
@@ -168,9 +170,10 @@ class DerivedReceipt:
     carried_requests: tuple = ()
 
 
-def project_document(data):
+def project_document(data, *, guard_patterns=None):
     """Preflight projection only; prepare_receipt completes store-dependent checks."""
     doc = parse_document(data)
+    require_guard_patterns(guard_patterns)
     repo, number = doc.get("pr_repo"), doc.get("pr")
     if repo is None:
         refuse("receipt_repository_missing", "pr_repo is required")
@@ -241,7 +244,7 @@ def project_document(data):
                     refuse("receipt_document_inconsistent", f"a {key} entry is not in the {listed_cell} cell")
                 ident = finding_id(entry)
                 if key == "findings":
-                    if entry.get("cell_reason") != "repeat_untouched" and not _cell_agrees(entry, cell):
+                    if entry.get("cell_reason") != "repeat_untouched" and not _cell_agrees(entry, cell, guard_patterns):
                         refuse("receipt_contradictory", f"{ident}: cell or reason disagrees with the rubric")
                     own[cell] += 1
                 requests.setdefault(ident, []).append((key, entry))

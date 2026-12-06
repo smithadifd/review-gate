@@ -8,7 +8,7 @@ import pytest
 
 from review_gate.github import files_digest
 from review_gate.receipt_import import run as import_receipts
-from review_gate.receipt_document import derive_document
+from receipt_policy import GUARD_PATTERNS, derive_document
 from review_gate.receipt_writer import write_receipt
 from review_gate.refusal import Refusal
 from rig import ITEM, Repo, make_store
@@ -46,7 +46,8 @@ def test_stored_nit_cannot_hide_a_derived_block():
 
 def test_native_writer_refuses_before_opening_store():
     data = receipt(finding(cell="nit"))
-    assert_contradictory(lambda data: write_receipt(data, records=None, store_check=None), data)
+    policy = SimpleNamespace(guard_patterns=GUARD_PATTERNS)
+    assert_contradictory(lambda data: write_receipt(data, records=policy, store_check=None), data)
 
 
 def test_import_refuses_before_opening_store(tmp_path):
@@ -54,7 +55,8 @@ def test_import_refuses_before_opening_store(tmp_path):
     directory = store(SimpleNamespace(db=Path(disk.paths.database)), [receipt(finding(cell="nit"))])
     out, err = io.StringIO(), io.StringIO()
     code = import_receipts(["import", "--store", str(directory), "--pr", Repo().url],
-                           records=None, gh=None, store_check=disk.check, out=out, err=err)
+                           records=SimpleNamespace(guard_patterns=GUARD_PATTERNS), gh=None,
+                           store_check=disk.check, out=out, err=err)
     assert code == 2 and err.getvalue().startswith("receipt_contradictory:"), err.getvalue()
 
 
@@ -130,7 +132,7 @@ def test_located_evidence_on_non_guard_is_accepted():
 
 
 def test_guard_evidence_is_blocked_casefolded():
-    entry = finding(file="SCRIPTS/MERGE-PR.SH", breaks="evidence", cell_reason="guard-file")
+    entry = finding(file="SRC/CORE/CHECK.PY", breaks="evidence", cell_reason="guard-file")
     assert derive_document(receipt(entry)).fields["open_bugs"] == 1
     assert_contradictory(derive_document, receipt(dict(entry, cell="harden", cell_reason=None)))
 

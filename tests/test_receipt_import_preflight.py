@@ -129,8 +129,9 @@ def test_import_readback_sees_a_receipt_recorded_during_the_import(ledger_rig, m
     def with_another_writer(lg, item, fields, data):
         event = append(lg, item, fields, data)
         recorded = lg.events(item_id=item, kind="review.receipt")
-        extra = importing.prepare_receipt(importing.project_document(other), other, recorded,
-                                          base=r.repo.base_oid)
+        extra = importing.prepare_receipt(
+            importing.project_document(other, guard_patterns=r.port.guard_patterns), other, recorded,
+            base=r.repo.base_oid, guard_patterns=r.port.guard_patterns)
         append(lg, item, extra, other)
         return event
 

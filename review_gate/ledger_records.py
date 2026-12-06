@@ -40,10 +40,12 @@ def _identity(event):
 
 
 class LedgerRecords:
-    def __init__(self, database, *, plugin_check=None):
+    def __init__(self, database, *, plugin_check=None, guard_patterns=None):
         # plugin_check: the StoreCheck the plugin root must pass; None is the shipped one.
         self.given = database
         self.plugin_check = plugin_check
+        # Policy comes from the library caller, never receipt bytes or a bundled file.
+        self.guard_patterns = None if guard_patterns is None else tuple(guard_patterns)
         self.paths = None
         self.ledger = None
 
@@ -199,7 +201,7 @@ class LedgerRecords:
                 history = self._events(lg, subject, item, current=False,
                                        verified_documents=verified_documents)
             if context is None:
-                context = VerifiedHistory(history, verified_documents)
+                context = VerifiedHistory(history, verified_documents, guard_patterns=self.guard_patterns)
             return context
 
         lanes = {}
@@ -235,7 +237,7 @@ class LedgerRecords:
             if lane not in lanes or event.payload["round"] > lanes[lane].payload["round"]:
                 lanes[lane] = event
         for event in lanes.values():
-            derive_document(verified_documents[event.id], peers=peers)
+            derive_document(verified_documents[event.id], peers=peers, guard_patterns=self.guard_patterns)
             p = event.payload
             if p["changed_files_sha256"] != subject.files_sha256:
                 refuse("receipt_files_mismatch", str(event.id))
@@ -295,7 +297,8 @@ class LedgerRecords:
             documents = [parse_document(data) for data in verified_documents.values()]
             peers = [(doc.get("lane"), doc) for doc in documents]
             for event in counted:
-                harden_ids = derive_document(verified_documents[event.id], peers=peers).harden_ids
+                harden_ids = derive_document(verified_documents[event.id], peers=peers,
+                                             guard_patterns=self.guard_patterns).harden_ids
                 event_hardens = {f["id"] for f in event.payload["findings"] if f["cell"] == "harden"}
                 event_blocks = {f["id"] for f in event.payload["findings"] if f["cell"] == "block"}
                 if not event_hardens <= harden_ids <= event_hardens | event_blocks:

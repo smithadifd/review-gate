@@ -26,15 +26,27 @@ exit 2, with empty stdout and one stderr line, before records, transport or stor
 Malformed argv keeps its existing grammar refusals. No environment, cwd or target repository
 confers authority. Use a policy-bound library entry; the `gate.run` API is unchanged.
 
-Non-merge verbs keep their existing semantics and eager dependency construction order.
+Non-merge verbs keep eager dependency construction order.
 For those verbs, set `LEDGER_DB` to an absolute database file; unset or empty refuses
-`records_unavailable`, and a relative spelling refuses `ledger_db_relative`.
+`records_unavailable` at store access (receipt admission without policy first refuses
+`guard_set_missing`), and a relative spelling refuses `ledger_db_relative`.
 The variable names a file, never policy. The runtime loads ledger (one of the accepted ledger-hooks versions, above) from the ledger-hooks
 plugin root on `PYTHONPATH`, not from a checkout-local `ledger/` or a vendored copy. The plugin
 root is an absolute `PYTHONPATH` entry (or its `plugins/ledger-hooks`), never the current directory
 or `sys.path[0]`, and it must pass stage 1's directory checks (git trees, lane roots, temp roots,
 sandbox write roots) before anything in it is read or imported. No database opens before stage 1 admission;
 read stages use fresh read-only connections. Receipt writing and indexed-store import use the same admission.
+
+Receipt admission requires caller-owned guard patterns. Construct library records with
+`LedgerRecords(database, guard_patterns=("docs/**", "src/core/*.py"))`; use the complete
+policy for the repository being reviewed, not this illustrative set. Native writes, import,
+record and deciding/hardening reads use that records instance's policy. Direct document
+derivation and preparation take the same `guard_patterns` keyword. Omission refuses
+`guard_set_missing`; an explicitly empty tuple means the caller chose no guard paths.
+Patterns match case-insensitively by segment: `*` stays within a segment and `**` spans
+zero or more segments. No guard data or static floor ships with review-gate.
+Bare CLI receipt commands cannot supply this policy and refuse admission; use the
+policy-bound library entry. No environment variable, receipt field or CLI flag supplies it.
 
 ## Usage
 

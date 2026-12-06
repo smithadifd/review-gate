@@ -1,20 +1,13 @@
 """Parity cases for the toolkit's cell, guard, weight and repeat rules."""
-import hashlib
 import json
-from pathlib import Path
 
 import pytest
 
 from review_gate.receipt_cells import (
-    carried_id, guard_match, minor_note_weight, pattern_match, repeat_problem, tag_cell,
+    carried_id, minor_note_weight, pattern_match,
 )
-from review_gate.receipt_document import derive_document
+from receipt_policy import derive_document, guard_match, repeat_problem, tag_cell
 from test_receipt_document import assert_contradictory, finding, receipt
-
-
-def test_guard_snapshot_is_pinned():
-    data = Path(__file__).resolve().parents[1] / "review_gate/data/guard-paths.json"
-    assert hashlib.sha256(data.read_bytes()).hexdigest() == "5970b2d892774c8836460bc3d13a1a123f1bea70c8d9d8da32ea6afe8ac37edc"
 
 
 @pytest.mark.parametrize("pattern,path,expected", [
@@ -30,8 +23,9 @@ def test_guard_pattern_segments(pattern, path, expected):
     assert pattern_match(pattern, path) is expected
 
 
-def test_static_guard_floor_and_casefold():
-    assert guard_match("SCRIPTS/REVIEW_RECEIPTS.PY") == ["scripts/review_receipts.py"]
+def test_caller_guard_set_and_casefold():
+    assert guard_match("SRC/CORE/CHECK.PY") == ["src/core/*.py"]
+    assert guard_match("docs/nested/page.md") == ["docs/**"]
     assert not guard_match("src/application.py")
 
 
@@ -43,7 +37,7 @@ def test_static_guard_floor_and_casefold():
     ("read", False, ("block", "unlocated")),
 ])
 def test_guard_adjustment_order(evidence, located, expected):
-    entry = finding(file="scripts/merge-pr.sh", line=1 if located else None,
+    entry = finding(file="src/core/check.py", line=1 if located else None,
                     breaks="evidence", evidence=evidence)
     assert tag_cell(entry) == expected
 

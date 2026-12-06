@@ -35,7 +35,8 @@ def _known(records, store_check, derived, digest):
     with records._open() as lg:
         known = next((e for e in lg.events(kind="review.receipt") if slot in _recorded([e], pr)), None)
         if known is not None and has_repeats(derived.document):
-            verify_repeats(derived.document, stored_peers(lg, records, known.item_id, fields))
+            verify_repeats(derived.document, stored_peers(lg, records, known.item_id, fields),
+                           guard_patterns=getattr(records, "guard_patterns", None))
         return known
 
 
@@ -43,7 +44,7 @@ def run(argv, *, records, gh, store_check, out, err, stdin=None):
     try:
         parse_record_args(argv)
         document = _read(getattr(sys.stdin, "buffer", None) if stdin is None else stdin)
-        derived = project_document(document)
+        derived = project_document(document, guard_patterns=getattr(records, "guard_patterns", None))
         known = _known(records, store_check, derived, hashlib.sha256(document).hexdigest())
         if known is None:
             written = write_receipt(document, records=records, store_check=store_check)

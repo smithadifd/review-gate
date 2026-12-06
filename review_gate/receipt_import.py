@@ -12,6 +12,7 @@ from .github import import_base, read_state
 from .grammar import parse_import_args
 from .ledger_runtime import ledger_module
 from .receipt_document import DIGEST, has_repeats, project_document, parse_document
+from .receipt_cells import require_guard_patterns
 from .receipt_writer import admitted_writer, append_receipt, prepare_receipt, stored_peers
 from .records import Subject
 from .refusal import Refusal, refuse
@@ -42,7 +43,8 @@ def _read_file(root, relative):
         os.close(directory)
 
 
-def _documents(directory, pr, store_check):
+def _documents(directory, pr, store_check, *, guard_patterns=None):
+    require_guard_patterns(guard_patterns)
     root = store_check.check_root(directory)
     descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     selected, outcomes, paths = [], [], set()
@@ -82,7 +84,7 @@ def _documents(directory, pr, store_check):
                 refuse("import_path_identity_mismatch", "path number differs from document")
             if (doc["pr_repo"].casefold(), doc["pr"]) != (pr.key, pr.number):
                 continue
-            derived = project_document(data)
+            derived = project_document(data, guard_patterns=guard_patterns)
             if (head, lane, round_) != (derived.fields["head"], derived.fields["lane"], str(derived.fields["round"])):
                 refuse("import_index_identity_mismatch", "index slot differs from document")
             selected.append((digest, data, derived))
@@ -119,7 +121,9 @@ def _slot(row):
 def run(argv, *, records, gh, store_check, out, err):
     try:
         args = parse_import_args(argv)
-        documents, outcomes = _documents(args.store, args.pr, store_check)
+        guard_patterns = getattr(records, "guard_patterns", None)
+        documents, outcomes = _documents(args.store, args.pr, store_check,
+                                        guard_patterns=guard_patterns)
         with admitted_writer(records, store_check) as lg:
             item = ledger_module("receipts").pr_item(lg, args.pr.url)
             state = read_state(gh, args.pr)
@@ -156,7 +160,7 @@ def run(argv, *, records, gh, store_check, out, err):
             for digest, data, derived in pending:
                 fields = prepare_receipt(derived, data, projected, base=bases[derived.fields["head"]],
                                          imported_from={"store": args.store, "sha256": digest}, peers=peers,
-                                         verified_documents=preview_documents)
+                                         verified_documents=preview_documents, guard_patterns=guard_patterns)
                 if ledger_module("credscan").scan(json.dumps(fields).encode()):
                     refuse("receipt_credential_shape", "an imported field holds a credential shape")
                 synthetic = dict(fields, doc_sha256=digest)
@@ -170,7 +174,7 @@ def run(argv, *, records, gh, store_check, out, err):
                                              verified_documents=verified)
                     fields = prepare_receipt(derived, data, events, base=bases[derived.fields["head"]],
                                              imported_from={"store": args.store, "sha256": digest}, peers=peers,
-                                             verified_documents=verified)
+                                             verified_documents=verified, guard_patterns=guard_patterns)
                     append_receipt(lg, item, fields, data)
                     written += 1
                 readback = {slot[3] for slot in _recorded(lg.events(item_id=item, kind="review.receipt"), args.pr)}

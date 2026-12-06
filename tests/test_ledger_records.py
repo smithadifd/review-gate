@@ -729,7 +729,7 @@ def test_group_settlement_still_refuses(ledger_rig):
 def test_reparse_still_refuses(ledger_rig):
     from ledger import open_ledger
     from ledger.receipts import write_receipt
-    from review_gate.receipt_document import derive_document
+    from receipt_policy import derive_document
     from test_receipt_writer import document, write
     r = ledger_rig
     data = document(r, reparsed_from={"sha256": "f" * 64})

@@ -18,6 +18,7 @@ from review_gate.github import files_digest
 from review_gate.ledger_runtime import SUPPORTED_VERSIONS
 from review_gate.records import Subject
 from review_gate.store import StoreCheck
+from receipt_policy import GUARD_PATTERNS
 
 
 def installed_version(package):
@@ -84,7 +85,7 @@ class LedgerRig:
         self.plugin = plugin
         self.plugin_check = plugin_check
         self.fake = FakeGh(tmp_path / "gh")
-        self.port = LedgerRecords(str(self.db), plugin_check=plugin_check)
+        self.port = LedgerRecords(str(self.db), plugin_check=plugin_check, guard_patterns=GUARD_PATTERNS)
         with open_ledger(self.db) as lg:
             lg.append(kind="item.created", item_id=ITEM, payload={"type": "ticket", "title": "Pull request"},
                       idempotency_key="created")
@@ -149,7 +150,7 @@ class LedgerRig:
         """Real document plus raw ledger event for merge-port-only root graph tests."""
         from ledger import open_ledger
         from ledger.receipts import write_receipt
-        from review_gate.receipt_document import derive_document
+        from receipt_policy import derive_document
         from test_receipt_runner_documents import entry
         from test_receipt_writer import document
         findings = overrides.pop("findings", [])

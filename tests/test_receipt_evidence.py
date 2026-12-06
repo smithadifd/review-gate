@@ -137,8 +137,8 @@ def test_import_refuses_cyclic_parsed_dependencies(ledger_rig, monkeypatch):
     documents = [document(r), document(r, lane="claude", served_model="claude-opus-x")]
     digests = [hashlib.sha256(data).hexdigest() for data in documents]
     project = importing.project_document
-    def cyclic(data):
-        parsed = project(data)
+    def cyclic(data, **kwargs):
+        parsed = project(data, **kwargs)
         return replace(parsed, source=digests[1 - documents.index(data)])
     monkeypatch.setattr(importing, "project_document", cyclic)
     directory = store(r, documents)
