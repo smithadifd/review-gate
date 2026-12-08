@@ -25,7 +25,10 @@ The calls, by stage:
 - stage 11: ``merge_state(item, key)`` returns ``absent``, ``started`` or
   ``finished`` for the write-ahead key; ``write_intent`` and
   ``write_finished`` record the two transitions; ``close_items`` closes the
-  ``--items`` after a confirmed merge.
+  ``--items`` after a confirmed merge. ``resume_intent(item, key)`` is asked
+  only on a retry, in ``write_intent``'s place and before the merge call: it
+  returns when the intent exists and is not finished, and a ``Refusal`` means
+  no call. It never creates the intent.
 
 Grant ids and the write-ahead key are built only by the constructors below,
 so every reader and every writer of an ask uses one spelling. The
@@ -44,7 +47,7 @@ STANDING = "STANDING"
 # The codes ledger.verbs.grants.standing raises for a grant that is not standing.
 GRANT_CODES = ("grant_unknown", "grant_withdrawn", "grant_unverified")
 MERGE_STATES = ("absent", "started", "finished")
-# Every call of the port, in the order a full merge makes them.
+# Every call of the port, in stage order; a retry asks resume_intent in write_intent's place.
 RECORDS_METHODS = (
     "database_paths",
     "item",
@@ -55,6 +58,7 @@ RECORDS_METHODS = (
     "standing",
     "merge_state",
     "write_intent",
+    "resume_intent",
     "write_finished",
     "close_items",
 )
@@ -103,6 +107,8 @@ class RecordsPort(Protocol):
 
     def write_intent(self, item: str, key: str) -> None: ...
 
+    def resume_intent(self, item: str, key: str) -> None: ...
+
     def write_finished(self, item: str, key: str, merge_commit: str) -> None: ...
 
     def close_items(self, items: tuple, url: str, head: str) -> None: ...
@@ -128,6 +134,7 @@ class UnfilledRecords:
     standing = _refuse
     merge_state = _refuse
     write_intent = _refuse
+    resume_intent = _refuse
     write_finished = _refuse
     close_items = _refuse
 

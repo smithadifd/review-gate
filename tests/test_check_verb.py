@@ -31,7 +31,7 @@ def invoke(rig, *, verb="check", argv=None, **keywords):
 
 def forbid_writes(rig, monkeypatch):
     spies = {}
-    for name in ("merge_state", "write_intent", "write_finished", "close_items"):
+    for name in ("merge_state", "write_intent", "resume_intent", "write_finished", "close_items"):
         spies[name] = Mock(side_effect=AssertionError(f"check called {name}"))
         monkeypatch.setattr(rig.port, name, spies[name])
     return spies
