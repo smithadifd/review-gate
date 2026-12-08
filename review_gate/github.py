@@ -57,7 +57,7 @@ STATE_QUERY = (
 )
 MERGED_QUERY = (
     "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
-    "{pullRequest(number:$number){state merged headRefOid mergeCommit{oid}}}}"
+    "{pullRequest(number:$number){state merged headRefOid mergeCommit{oid message}}}}"
 )
 # Read 2 must equal read 1 on every one of these, each refused by its own name.
 STATE_FIELDS = (
@@ -541,7 +541,7 @@ def default_tip(gh, pr, default: str) -> str:
 
 
 def merged_state(gh, pr) -> dict:
-    """The pull request's state, merged flag, head and merge commit, for stage 11's confirmation."""
+    """The pull request's state, merged flag, head, merge commit and its message, for stage 11."""
     doc = graphql(gh, MERGED_QUERY, pr.owner, pr.repo, pr.number, "merge_unconfirmed")
     try:
         pull = doc["data"]["repository"]["pullRequest"]
@@ -551,6 +551,7 @@ def merged_state(gh, pr) -> dict:
             "merged": pull["merged"],
             "headRefOid": pull["headRefOid"],
             "mergeCommit": None if commit is None else commit["oid"],
+            "message": None if commit is None else commit["message"],
         }
     except (KeyError, TypeError):
         refuse("merge_unconfirmed", "the merged-state read is malformed")

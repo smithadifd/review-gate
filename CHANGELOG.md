@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0 — 2026-12-08 (unreleased)
+
+- Retry a failed merge call: a run that finds the write-ahead intent started calls GitHub again only when the read shows the pull request OPEN, not merged, at the same head and with no merge commit, after passing every stage again. At most one merge call per run; `recover` still makes none.
+- Add the records port call `resume_intent(item, key)`, asked only on a retry and before the merge call. A custom port must supply it. `LedgerRecords` requires a started intent and creates nothing.
+- Set the squash body to `Review-Gate-Merge: <merge key>`. A merge commit counts as the gate's only when that is its first body line; any other merge at the head refuses the new name `merge_not_by_gate` and is never recorded as finished. This includes `recover` on a merge made by an earlier release, which set no body: finish or check such records before upgrading.
+- `merge_argv` takes the merge key as a third argument, and the merged-state read now returns the merge commit's `message`.
+
 ## 0.5.0 — 2026-12-06
 
 - Deliberately retire bare CLI merge globally: valid console, module and direct-main merge calls refuse `cli_merge_requires_policy_entry`, exit 2 with empty stdout, before records, transport or store construction. Existing malformed-argument refusals remain, including bounded arguments-stage internal errors.
