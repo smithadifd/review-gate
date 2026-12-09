@@ -203,6 +203,8 @@ class Repo:
         self.base_compare = [{"status": "ahead", "behind_by": 0, "ahead_by": 1, "base_commit": {"sha": None}}]
         self.merge_answer = {"stdout": "", "exit": 0}
         self.merged = {"state": "MERGED", "merged": True, "headRefOid": None, "mergeCommit": {"oid": oid("merge")}}
+        # Merged-state documents answered, in order, before ``merged``.
+        self.merged_first = []
         self.extra = {}
 
     @property
@@ -212,6 +214,25 @@ class Repo:
     @property
     def slug(self) -> str:
         return f"{self.owner}/{self.name}"
+
+    # The gate's squash line and merge call, spelled out here and never built from the package.
+    @property
+    def gate_line(self) -> str:
+        return f"Review-Gate-Merge: merge:{self.slug.casefold()}#{self.number}:{self.head}"
+
+    @property
+    def merge_call(self) -> list:
+        return ["pr", "merge", self.url, "--squash", "--match-head-commit", self.head, "--body", self.gate_line]
+
+    def merged_answer(self, document: dict) -> dict:
+        """One merged-state answer; an unset head is the pull request's, an unset message the gate's."""
+        merged = copy.deepcopy(document)
+        if merged.get("headRefOid") is None:
+            merged["headRefOid"] = self.head
+        commit = merged.get("mergeCommit")
+        if commit is not None and "message" not in commit:
+            commit["message"] = f"Add a widget (#{self.number})\n\n{self.gate_line}"
+        return ok({"data": {"repository": {"pullRequest": merged}}})
 
     def argv(self, *extra, items=ITEM) -> list:
         return ["merge", self.url, self.head, "--items", items, *extra]
@@ -319,11 +340,10 @@ class Repo:
                 doc["base_commit"]["sha"] = self.tip
             compares.append(ok(doc) if not isinstance(doc, dict) or "exit" not in doc else doc)
         routes[key(["api", f"repos/{self.slug}/compare/{self.default}...{self.head}"])] = compares
-        routes[key(["pr", "merge", self.url, "--squash", "--match-head-commit", self.head])] = [self.merge_answer]
-        merged = copy.deepcopy(self.merged)
-        if merged.get("headRefOid") is None:
-            merged["headRefOid"] = self.head
-        routes[key(self.graphql_argv(MERGED_QUERY))] = [ok({"data": {"repository": {"pullRequest": merged}}})]
+        routes[key(self.merge_call)] = [self.merge_answer]
+        routes[key(self.graphql_argv(MERGED_QUERY))] = [
+            self.merged_answer(document) for document in [*self.merged_first, self.merged]
+        ]
         routes.update(self.extra)
         return routes
 
@@ -357,6 +377,7 @@ class TestPort:
         self.token_answers = {stage: ["ok"] for stage in ("receipts", "open_bugs", "hardening", "round_cap")}
         self.state = "absent"
         self.intent_error = None
+        self.resume_error = None
         self.finished_error = None
         self.seen = {}
 
@@ -409,6 +430,11 @@ class TestPort:
         self.calls.append(("write_intent", item, merge_key))
         if self.intent_error is not None:
             raise self.intent_error
+
+    def resume_intent(self, item, merge_key):
+        self.calls.append(("resume_intent", item, merge_key))
+        if self.resume_error is not None:
+            raise self.resume_error
 
     def write_finished(self, item, merge_key, merge_commit):
         self.calls.append(("write_finished", item, merge_key, merge_commit))
