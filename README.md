@@ -150,7 +150,7 @@ Bare CLI merge stops after argument validation, before stage 1.
 | 2 | state read 1 | the head equals the sha; the pull request is open, not a draft, based on the default branch and not from a fork; the comparison's file list and its digest |
 | 3-7 | records | the item, the receipts, open bugs, hardening and the round cap, each answered by the records port |
 | 8 | CI | every run bound to this pull request by its trigger fields and created after READY is green at job grain (a skipped job is not success), and every workflow the pull request's paths select has such a run; with no workflow file, `unchecked_head` unless `grant:no-ci:<owner>/<repo>` stands |
-| 9 | main is green | for each selected workflow, by its file path: main's newest push run is on the default branch's tip, or an ancestor when every later commit changes no path admitted by the tip's push path filter; the run is green at job grain, a skipped job only with a valid main-tree proof; red jobs only with an exact `--remediation=` and its grant |
+| 9 | main is green | for each selected workflow that runs on a push to the default branch at its tip, by its file path: main's newest push run is on the default branch's tip, or an ancestor when every later commit changes no path admitted by the tip's push path filter; the run is green at job grain, a skipped job only with a valid main-tree proof; red jobs only with an exact `--remediation=` and its grant |
 | 10 | recheck | the file list and the state read again, equal on every field; stages 3 to 7 and every grant asked again and equal; the default branch's tip is in the head and is the tip stage 9 judged |
 | 11 | merge | the write-ahead intent, then `gh pr merge <URL> --squash --match-head-commit <sha>`, then a read showing MERGED at that head, then the finished record, then the items closed |
 
@@ -163,6 +163,14 @@ on:
 ```
 
 The module docstrings carry each stage's full rules and refusal names.
+
+A selected workflow that does not run on a push to the default branch at the tip (it names no
+push, or its push filter admits only tags or other branches) has no push run on main to read, so
+stage 9 does not judge it and does not refuse for it; stage 8 already required a green run of it
+on the exact head. The tip decides, and a selected file missing at the tip still refuses
+`main_workflow_added_or_renamed`. An `on` the reader cannot parse still refuses
+`workflow_paths_unreadable`. Stage 9 reads only push runs on the default branch, so a workflow that
+gates main only through `schedule`, `workflow_run` or `merge_group` is not read by it.
 
 Stage 9 checks path-filtered push workflows per commit, not against the aggregate diff: GitHub
 judges a push by that push's diff, and the union of per-commit file lists covers every push diff

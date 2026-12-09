@@ -7,8 +7,12 @@ path order:
 
 - The file must exist at T (``main_workflow_added_or_renamed``: a pull
   request that adds or renames a workflow has no push run of it on main).
-- Its ``on`` at T must run on a push to the default branch
-  (``main_workflow_no_push_trigger``).
+- A subject that does not run on a push to the default branch at T (its
+  ``on`` names no push, or filters the push to tags or to other branches) is
+  not a subject: main has no push run of it to read, and stage 8 already
+  required a green run of it on the exact head. It is left out of the
+  judgement, after the existence check above, and never refuses. An ``on``
+  the reader cannot parse still refuses ``workflow_paths_unreadable``.
 - Main's push runs of that file are read by explicit selection
   (``actions/workflows/<file>/runs?branch=<default>&event=push``), and every
   run returned is checked for its own fields: ``path`` the file asked for,
@@ -51,6 +55,10 @@ tip must have none either (``main_ci_unchecked``); there is then no run to
 read. The tip T is kept for stage 10, whose base check must compare against
 this same tip.
 
+Residual: stage 9 reads only push runs on the default branch, so a workflow
+that gates main only through ``schedule``, ``workflow_run`` or ``merge_group``
+is not read by stage 9.
+
 Residual: the main-tree proof reader checks the marker's grammar and
 conclusion only; it does not check that the head or run the marker names is
 the one the proof was made for.
@@ -67,6 +75,8 @@ from .refusal import refuse
 from .workflows import NO_PUSH, PATH_FILTERED, ignore_match, load_workflow, pattern_match, push_path_filter, push_trigger
 
 PROOF_JOB_NAME = "main tree proof"
+# What ``_judge`` returns for a subject with no push run on the default branch to read.
+NO_PUSH_RUN = object()
 MARKER = re.compile(r"Main tree proof: head [0-9a-f]{40} run [0-9]+")
 RUNS_PER_READ = 20
 
@@ -179,7 +189,10 @@ def _check_filter_commits(gh, pr, path: str, head, tip: str, patterns, ignore) -
 
 
 def _judge(gate, path: str, tip_files: dict, tip: str, default: str):
-    """(run, red job names) for one subject, after every refusal no grant lifts."""
+    """(run, red job names) for one subject, after every refusal no grant lifts.
+
+    ``NO_PUSH_RUN`` for a workflow that exists at the tip but does not run on a push to the default branch.
+    """
     pr = gate.args.pr
     if path not in tip_files:
         refuse(
@@ -189,7 +202,7 @@ def _judge(gate, path: str, tip_files: dict, tip: str, default: str):
     doc = load_workflow(path, blob_text(gate.gh, pr, tip_files[path], path))
     trigger = push_trigger(path, doc, default)
     if trigger == NO_PUSH:
-        refuse("main_workflow_no_push_trigger", f"{path} at {tip} does not run on a push to {default}")
+        return NO_PUSH_RUN
     run = newest_push_run(gate.gh, pr, path, default)
     if run is None:
         refuse("main_ci_run_missing", f"no push run of {path} on {default}")
@@ -230,7 +243,14 @@ def stage_main_green(gate) -> None:
             )
         gate.tip = tip
         return
-    judged = [(path, *_judge(gate, path, tip_files, tip, default)) for path in sorted(gate.expected)]
+    judged = []
+    no_push_run = []
+    for path in sorted(gate.expected):
+        outcome = _judge(gate, path, tip_files, tip, default)
+        if outcome is NO_PUSH_RUN:
+            no_push_run.append(path)
+        else:
+            judged.append((path, *outcome))
     red_jobs = {}
     for path, _run, red in judged:
         for name in red:

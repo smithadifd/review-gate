@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Stage 9 no longer judges a selected workflow that does not run on a push to the default branch at the tip (pull-request-only, tag-only, or filtered to other branches): it has no push run on main to read, and stage 8 already required a green run of it on the exact head. The `main_workflow_no_push_trigger` refusal is removed. A selected file missing at the tip still refuses `main_workflow_added_or_renamed`, an unparseable `on` still refuses `workflow_paths_unreadable`, and every other stage 9 refusal is unchanged. Stage 9 reads only push runs on the default branch, so a workflow that gates main only through `schedule`, `workflow_run` or `merge_group` is not read by it.
+
 ## 0.5.0 — 2026-12-06
 
 - Deliberately retire bare CLI merge globally: valid console, module and direct-main merge calls refuse `cli_merge_requires_policy_entry`, exit 2 with empty stdout, before records, transport or store construction. Existing malformed-argument refusals remain, including bounded arguments-stage internal errors.
