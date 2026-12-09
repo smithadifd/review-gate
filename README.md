@@ -22,8 +22,7 @@ versions are exactly `0.6.1`, `0.6.2`, `0.6.3` and `0.7.0`. The manifest's versi
 them, and the imported ledger package must report the same version as the manifest; any other
 version, a range or a prefix refuses `ledger_version_unsupported`.
 
-**Status: bare CLI merge retired globally in 0.5.0.** The install command above
-names that release. Valid `review-gate merge`, `python3 -m review_gate merge`
+**Status: bare CLI merge retired globally in 0.5.0.** Valid `review-gate merge`, `python3 -m review_gate merge`
 and direct `review_gate.cli.main` merge calls now refuse `cli_merge_requires_policy_entry`,
 exit 2, with empty stdout and one stderr line, before records, transport or store construction.
 Malformed argv keeps its existing grammar refusals. No environment, cwd or target repository
