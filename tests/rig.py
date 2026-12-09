@@ -14,6 +14,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import stat
 import sys
 from dataclasses import dataclass
@@ -58,7 +59,7 @@ jobs:
 """
 
 FAKE_GH = """#!{python}
-import json, os, sys
+import json, os, re, sys
 ROUTES = {routes!r}
 LOG = {log!r}
 COUNTS = {counts!r}
@@ -68,6 +69,9 @@ with open(LOG, "a", encoding="utf-8") as handle:
 with open(ROUTES, encoding="utf-8") as handle:
     routes = json.load(handle)
 key = "\\x1f".join(argv)
+if argv[:2] == ["pr", "merge"] and key not in routes:
+    # The merge body ends with the calling run's own 64-hex nonce; its route names that nonce <NONCE>.
+    key = "\\x1f".join(argv[:-1] + [re.sub(r" [0-9a-f]{{64}}$", " <NONCE>", argv[-1])])
 if key not in routes:
     sys.stderr.write("fake gh: no route for " + " ".join(argv) + "\\n")
     sys.exit(1)
@@ -81,7 +85,24 @@ with open(COUNTS, "w", encoding="utf-8") as handle:
     json.dump(counts, handle)
 responses = routes[key]
 answer = responses[min(seen, len(responses) - 1)]
-sys.stdout.write(answer.get("stdout", ""))
+stdout = answer.get("stdout", "")
+# <NONCE> is the nonce of the latest merge call so far, <NONCE:N> that of the Nth: what GitHub's merge commit carries.
+nonces = []
+with open(LOG, encoding="utf-8") as handle:
+    for line in handle:
+        call = json.loads(line)
+        if call[:2] == ["pr", "merge"]:
+            last = call[-1].rsplit(" ", 1)[-1]
+            nonces.append(last if re.fullmatch("[0-9a-f]{{64}}", last) else "<NO NONCE SENT>")
+for number, nonce in enumerate(nonces, 1):
+    stdout = stdout.replace("<NONCE:%d>" % number, nonce)
+if nonces:
+    latest = nonces[-1]
+    # <NONCE_PREFIX>: the latest nonce's first 8 hex, then a tail that is not its own; <NONCE_UPPER>: upper case.
+    tail = "0" * 56 if latest[8:] != "0" * 56 else "f" * 56
+    stdout = stdout.replace("<NONCE_PREFIX>", latest[:8] + tail).replace("<NONCE_UPPER>", latest.upper())
+    stdout = stdout.replace("<NONCE>", latest)
+sys.stdout.write(stdout)
 sys.stderr.write(answer.get("stderr", ""))
 sys.exit(answer.get("exit", 0))
 """
@@ -123,10 +144,24 @@ class FakeGh:
         self.routes = routes
         self.save()
 
-    def calls(self) -> list:
+    def raw_calls(self) -> list:
+        """Every argv the fake was called with, merge bodies as sent."""
         if not self.log_path.exists():
             return []
         return [json.loads(line) for line in self.log_path.read_text(encoding="utf-8").splitlines() if line]
+
+    def calls(self) -> list:
+        """The same, with a merge body's trailing 64-hex nonce shown as <NONCE> (a body without one stays as sent)."""
+        shown = []
+        for call in self.raw_calls():
+            if call[:2] == ["pr", "merge"]:
+                call = [*call[:-1], re.sub(r" [0-9a-f]{64}$", " <NONCE>", call[-1])]
+            shown.append(call)
+        return shown
+
+    def nonces(self) -> list:
+        """The nonce of each merge call, in order: the last word of its body."""
+        return [call[-1].rsplit(" ", 1)[-1] for call in self.raw_calls() if call[:2] == ["pr", "merge"]]
 
     def transport(self) -> GhTransport:
         return GhTransport(str(self.path))
@@ -217,8 +252,17 @@ class Repo:
 
     # The gate's squash line and merge call, spelled out here and never built from the package.
     @property
-    def gate_line(self) -> str:
+    def old_line(self) -> str:
+        """The line before the nonce: public facts only, so anyone can type it."""
         return f"Review-Gate-Merge: merge:{self.slug.casefold()}#{self.number}:{self.head}"
+
+    @property
+    def gate_line(self) -> str:
+        """The run's line as a template: the fake gh puts the calling run's nonce where <NONCE> stands."""
+        return f"{self.old_line} <NONCE>"
+
+    def line_with(self, nonce: str) -> str:
+        return f"{self.old_line} {nonce}"
 
     @property
     def merge_call(self) -> list:
@@ -524,7 +568,11 @@ class Rig:
         return Result(code, out.getvalue(), err.getvalue())
 
     def merge_calls(self) -> list:
+        """The merge calls, each body's nonce shown as <NONCE>."""
         return [call for call in self.fake.calls() if call[:2] == ["pr", "merge"]]
+
+    def nonces(self) -> list:
+        return self.fake.nonces()
 
     def endpoints(self) -> list:
         """Each gh call as one string, in order."""

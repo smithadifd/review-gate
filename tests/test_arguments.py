@@ -373,7 +373,9 @@ def test_nonmerge_commands_keep_effects_and_eager_construction(
         r.documented_receipt()
         r.documented_receipt("claude")
     elif verb == "recover":
-        r.port.write_intent(ITEM, merge_key(r.repo.slug, r.repo.number, r.repo.head))
+        recorded = merge_key(r.repo.slug, r.repo.number, r.repo.head)
+        r.port.write_intent(ITEM, recorded)
+        r.port.write_finished(ITEM, recorded, oid("merge"))
     elif verb == "import":
         directory = store(r, [document(r)])
         routes = r.repo.routes()
@@ -401,7 +403,8 @@ def test_nonmerge_commands_keep_effects_and_eager_construction(
         assert captured.out == f"would-merge {r.repo.url} head={r.repo.head}\n"
         assert after == before
     elif verb == "recover":
-        assert any(e.kind == "review.merge-done" for e in after[len(before):])
+        # Recover only closes a finished record's items; it writes no done record of its own.
+        assert not any(e.kind == "review.merge-done" for e in after[len(before):])
         from ledger import open_ledger
         with open_ledger(r.db, create=False) as ledger:
             assert ledger.item(ITEM)["status"] == "closed"

@@ -311,10 +311,16 @@ def test_second_intent_never_authorizes_second_merge(ledger_rig):
     assert r.merge_calls() == []
 
 
-def test_recovery_never_merges_and_finishes_then_retries(ledger_rig):
+def test_recovery_never_merges_and_never_finishes_a_started_intent_but_retries_a_finished_close(ledger_rig):
     r = ledger_rig
     key = merge_key(r.subject.repo, 7, r.subject.head)
     r.port.write_intent(ITEM, key)
+    for _ in range(2):
+        result = r.run(recovery=True)
+        assert (result.code, result.reason) == (2, "merge_not_by_gate"), result.err
+        assert r.port.merge_state(ITEM, key) == "started"
+    # A finished record (written only by a run that confirmed its own call) is closed, again and again.
+    r.port.write_finished(ITEM, key, oid("merge"))
     assert r.run(recovery=True).code == 0
     assert r.run(recovery=True).code == 0
     assert r.port.merge_state(ITEM, key) == "finished"
@@ -1037,8 +1043,12 @@ def test_crash_windows_reconcile_without_repeating_merge(ledger_rig, window):
     if window == "one-close":
         r.port.close_items((ITEM,), r.subject.url, r.subject.head)
     result = r.run(recovery=True)
-    if window in ("before-intent", "intent-only"):
+    if window in ("before-intent", "intent-only", "merged"):
         assert result.code == 2, result.err
+        # A started intent over a merged read is never finished by recover: the key stays started.
+        assert result.reason == {"before-intent": "merge_intent_missing", "intent-only": "merge_intent_unreconciled",
+                                 "merged": "merge_not_by_gate"}[window], result.err
+        assert r.port.merge_state(ITEM, key) == ("absent" if window == "before-intent" else "started")
     else:
         assert result.code == 0, result.err
         with open_ledger(r.db, create=False) as lg:

@@ -20,7 +20,8 @@ stage, and any refusal stops the run before the next:
 
 Output: exit 0 with one stdout line on a confirmed, recorded merge; exit 2
 with one stderr line starting with the refusal's name when this run merged
-nothing; exit 4 when a merge call was made and its outcome is not confirmed.
+nothing; exit 4 when a merge call was made and its outcome is not confirmed (every such line ends with
+``attempt=<hash>``, set on the gate in the step that sets ``merge_called``).
 Check exits 0 with ``would-merge <URL> head=<sha>`` after stage 10, or 2
 on refusal; it never enters stage 11.
 Any error that escapes a stage is reported as a named refusal
@@ -63,6 +64,7 @@ class Gate:
     remediation_grant: GrantProof | None = None
     tip: str | None = None
     merge_called: bool = False
+    attempt: str | None = None  # sha256(key NUL nonce), set with merge_called; never the nonce
 
 
 def stage_store(gate: Gate) -> None:
@@ -216,7 +218,7 @@ def _run(argv, *, records, gh, store_check, out, err, ci_stage, parse_args, stop
         return result
     except Refusal as refusal:
         if stop_after is None and gate is not None and gate.merge_called:
-            err.write(f"merge_unconfirmed: {refusal.line()}\n")
+            err.write(f"merge_unconfirmed: {refusal.line()} attempt={gate.attempt}\n")
             return UNCONFIRMED
         err.write(refusal.line() + "\n")
         return REFUSED
@@ -224,7 +226,7 @@ def _run(argv, *, records, gh, store_check, out, err, ci_stage, parse_args, stop
         stage = gate.stage if gate is not None else "arguments"
         detail = " ".join(f"{type(exc).__name__}: {exc}".split())[:300]
         if stop_after is None and gate is not None and gate.merge_called:
-            err.write(f"merge_unconfirmed: internal error at stage {stage}: {detail}\n")
+            err.write(f"merge_unconfirmed: internal error at stage {stage}: {detail} attempt={gate.attempt}\n")
             return UNCONFIRMED
         err.write(f"internal_error: stage {stage}: {detail}\n")
         return REFUSED

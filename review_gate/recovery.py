@@ -1,16 +1,18 @@
-"""Recover records after a merge; this command has no merge call.
+"""Recover records after a merge; this command has no merge call and writes no finished record.
 
-Grammar, store admission, current PR-item lookup, then a live read of the
-gate's own merge at exactly the supplied head; a merge without the gate's
-squash line refuses ``merge_not_by_gate`` whatever the recorded state. Started
-writes done before closing; finished only closes. Absent refuses. A failed
-close is retriable without repeating a merge.
+Grammar, store admission, current PR-item lookup, then a live read at exactly
+the supplied head: the pull request must read MERGED there. The write-ahead
+state decides the rest. Absent refuses ``merge_intent_missing``. Started
+refuses ``merge_not_by_gate`` and writes nothing: only the run that made a
+merge call holds the attempt that proves the merge is the gate's own, so no
+other run finishes a started intent from a merged read. Finished only closes
+the items; a failed close is retriable without repeating a merge.
 """
 from __future__ import annotations
 
 from .github import merged_state
 from .grammar import parse_recovery_args
-from .merge import _merged_at
+from .merge import merged_at_head
 from .records import MERGE_STATES, merge_key, port_call
 from .refusal import Refusal, refuse
 
@@ -23,7 +25,7 @@ def run(argv, *, records, gh, store_check, out, err):
         item = port_call(records, "item", args)
         key = merge_key(args.pr.slug, args.pr.number, args.sha)
         read = merged_state(gh, args.pr)
-        commit = _merged_at(read, args.sha, key)
+        commit = merged_at_head(read, args.sha)
         if commit is None:
             refuse("merge_intent_unreconciled", "GitHub does not read MERGED at the supplied head")
         state = port_call(records, "merge_state", item, key)
@@ -32,7 +34,11 @@ def run(argv, *, records, gh, store_check, out, err):
         if state == "absent":
             refuse("merge_intent_missing", key)
         if state == "started":
-            port_call(records, "write_finished", item, key, commit)
+            refuse(
+                "merge_not_by_gate",
+                f"{key} is started and GitHub reads the pull request MERGED at {args.sha} as {commit}; "
+                "recover never finishes a started intent",
+            )
         port_call(records, "close_items", args.items, args.url, args.sha)
         out.write(f"recovered {args.url} head={args.sha} merge_commit={commit}\n")
         return 0

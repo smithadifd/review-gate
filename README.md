@@ -95,8 +95,8 @@ Concurrent GitHub and ledger writers remain visible to the recheck; a stopped or
 `check` leaves no intent or other ledger event to recover.
 
 This retirement closes only the bare CLI dispatch. `gate.run` with raw `LedgerRecords` stays
-one `python -c` away. Bare `recover` still writes finish/close records without the toolkit
-pending-note protocol; that residual is tracked separately, not fixed here. No sole-shell
+one `python -c` away. Bare `recover` writes no finished record, but it still closes the items of a
+finished record without the toolkit pending-note protocol; that residual is tracked separately, not fixed here. No sole-shell
 enforcement is claimed before the official toolkit pin/tree integration.
 
 ### Merging without a policy-bound entry
@@ -175,7 +175,7 @@ Bare CLI merge stops after argument validation, before stage 1.
 | 8 | CI | every run bound to this pull request by its trigger fields and created after READY is green at job grain (a skipped job is not success), and every workflow the pull request's paths select has such a run; with no workflow file, `unchecked_head` unless `grant:no-ci:<owner>/<repo>` stands |
 | 9 | main is green | for each selected workflow that runs on a push to the default branch at its tip, by its file path: main's newest push run is on the default branch's tip, or an ancestor when every later commit changes no path admitted by the tip's push path filter; the run is green at job grain, a skipped job only with a valid main-tree proof; red jobs only with an exact `--remediation=` and its grant |
 | 10 | recheck | the file list and the state read again, equal on every field; stages 3 to 7 and every grant asked again and equal; the default branch's tip is in the head and is the tip stage 9 judged |
-| 11 | merge | the write-ahead intent (on a retry, an unmerged read and `resume_intent`), then `gh pr merge <URL> --squash --match-head-commit <sha> --body "Review-Gate-Merge: <merge key>"`, then a read showing MERGED at that head with that line first in the merge commit's body, then the finished record, then the items closed |
+| 11 | merge | the write-ahead intent (on a retry, an unmerged read and `resume_intent`), then a fresh 256-bit nonce, then `gh pr merge <URL> --squash --match-head-commit <sha> --body "Review-Gate-Merge: <merge key> <nonce>"`, then a read showing MERGED at that head with that line, carrying this run's nonce, first in the merge commit's body, then the finished record, then the items closed |
 
 Stage 8 counts only runs created after the pull request was marked ready, so every workflow the merge needs must list `ready_for_review` in `on.pull_request.types`. A bare `pull_request:` uses GitHub's default types, which leave out `ready_for_review`, so flipping a draft to ready starts no run and stage 8 refuses `ci_no_runs`. A library caller may supply stage 8 through the keyword-only `gate.run(..., ci_stage=...)` or `gate.check(..., ci_stage=...)`; both take the same keyword-only arguments, and the command line never can replace stage 8.
 
@@ -251,30 +251,67 @@ file refuses. Model families are derived from anchored provider/model forms in `
 unknown models never satisfy this requirement. A standing head-bound exception can lift it.
 
 Stage 11 commits `review.merge-intent` before invoking GitHub and records `review.merge-done`
-only after confirming its own merge: MERGED at the supplied head, with
-`Review-Gate-Merge: <merge key>` as the first body line of the merge commit (the line after the
-message's first blank line). The merge key is `merge:<owner>/<repo>#<N>:<head>`, with the
-repository casefolded. The merge call sets that line as the squash body and sets no subject.
-A pull request merged at that head without the line refuses `merge_not_by_gate` and is never
-recorded as finished: exit 2 before a merge call and in `recover`, exit 4 after a call (that line
-starts `merge_unconfirmed:` and then names `merge_not_by_gate`). Both records contain key, pull
-request and head; no accepted ledger version has a merge-commit field. The commit remains on
-GitHub and stdout.
+only after confirming its own merge. The merge key is `merge:<owner>/<repo>#<N>:<head>`, with the
+repository casefolded. Right before the merge call the run makes a nonce, 64 lowercase hex
+characters (256 bits), and sets `Review-Gate-Merge: <merge key> <nonce>` as the squash body, with
+no subject. The nonce lives only in that run's memory and in the call's one `--body` argument: the
+gate never writes it to the ledger, stdout, stderr or a log. A nonce that cannot be made refuses
+`merge_nonce_unavailable`, exit 2, with no call.
+
+A run counts a merge as its own only when it reads the pull request MERGED at the supplied head and
+the first body line of the merge commit (the line after the message's first blank line) matches
+`Review-Gate-Merge: <merge key> <64 lowercase hex>` whole, with that key and this run's nonce. Any
+other merge at that head refuses `merge_not_by_gate` and is never recorded as finished: exit 2
+before a merge call and in `recover`, exit 4 after a call (that line starts `merge_unconfirmed:` and
+then names `merge_not_by_gate`; its detail names neither marker line). The key alone is public, so a
+merge typed by hand with the old key-only line, or with another run's nonce, confirms nothing. Both
+records contain key, pull request and head; no accepted ledger version has a merge-commit field. The
+commit remains on GitHub and stdout.
+
+Every exit-4 line (a call was made and its outcome is not confirmed) ends with
+`attempt=<sha256 of the key, a NUL byte and the nonce, in hex>`. A person can check a merge commit's
+nonce against it; the gate never reads it back and the hash helps no one forge a commit.
+
 Closing an already closed item is a no-op; close failures can be retried through `recover`, except on a loop-managed item whose pull request the loop linked (ledger 0.7.0): the ledger refuses that close (`reserved-transition:loop-close`), and `recover` keeps refusing until the loop closes the item.
 
 A merge call that failed or was interrupted is retried by running the merge again. That run
 passes every stage again, then reads GitHub. When the read shows state OPEN, merged false, the
 same head and no merge commit, the records port's `resume_intent` is asked (it creates nothing
-and refuses unless the intent is started; its refusal means no call) and one merge call is made.
-A run never makes more than one. If the read shows the gate's own merge, the run records it
-with no call. Any other read makes no call. A pull request that already reads merged at stage 2
-refuses `pr_not_open` there; use `recover`. There is no reset-to-absent operation.
+and refuses unless the intent is started; its refusal means no call), a new nonce is made and one
+merge call is made. A run never makes more than one and never reuses a nonce. A started intent
+whose read shows the pull request MERGED at the head refuses `merge_not_by_gate` with no call,
+whatever the merge commit says: only the run that made a call holds its nonce, so no path finishes
+a started intent from a merged read. Any other read makes no call. A pull request that already
+reads merged at stage 2 refuses `pr_not_open` there. There is no reset-to-absent operation.
 
-`recover` never merges. After grammar and store admission it resolves the current item and
-requires a live read of the gate's own merge at the pinned head. Started writes done, then closes
-the items; finished only closes; absent refuses `merge_intent_missing`. Any other merge at that
-head, including one made by a release before 0.6.0, which set no squash body, refuses
-`merge_not_by_gate` whatever the recorded state.
+`recover` never merges and never writes a finished record. After grammar and store admission it
+resolves the current item and requires a live read of the pull request MERGED at the pinned head
+(otherwise `merge_intent_unreconciled`). Then the write-ahead state decides: absent refuses
+`merge_intent_missing`; started refuses `merge_not_by_gate` and writes nothing; finished closes
+the items, which is how a failed close is retried. A finished record is written only by a run that
+confirmed its own call, so `recover` applies no test to the merge commit's body. A finished record
+written by 0.5.0, which set no squash line and finished on any MERGED read at the head, may stand
+for a merge made by hand; `recover` closes its items all the same.
+
+### A stuck started key
+
+A confirmation the run lost is permanent. A crash after the call, a lagging or failed read after it
+(exit 4 `merge_unconfirmed`), a racing run that lost, a confirmed merge whose finished record could
+not be written (exit 4 `merge_finish_unrecorded`) and a manual merge of a pull request whose intent
+is started all leave the key started with no finished record, and nothing in the gate resets it.
+A later `merge` then refuses `pr_not_open` and `recover` refuses `merge_not_by_gate`, by design.
+A `gh_timeout` on the call where GitHub did not merge is not in this list: the next run reads a
+clean OPEN and retries.
+
+When this happens, do not rerun `merge` or `recover`. Ask the person who merges, giving the pull
+request URL, the head, the merge commit's oid and first body line (read with the repository named),
+the `attempt=` hash from that run's own captured stderr, and whether the sha256 of the key, a NUL
+byte and the nonce on the commit's line equals it. A match is corroboration only when the hash comes
+from that run's own captured stderr; with no match or no hash the gate cannot tell. The intent
+itself shows that the pull request passed every stage at that head before the call. The person who
+merges then decides: close the items by hand with a note that says why, or leave them open. A
+loop-managed item has no closing path through the gate, since the ledger refuses a plain close and
+`recover` refuses a started key.
 
 
 ## Writing and importing receipts
