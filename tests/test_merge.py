@@ -1,12 +1,20 @@
 """Stage 11 and the stage order: write-ahead, the head-pinned merge call and the finished record."""
 from __future__ import annotations
 
+import hashlib
+import re
+
 import pytest
 
 from review_gate.gate import STAGE_ORDER
 from review_gate.records import merge_key
 
 from rig import ITEM, LedgerRefusal, oid
+
+
+def attempt(key, nonce):
+    """The hash an exit-4 line ends with: sha256(key NUL nonce), spelled out here."""
+    return hashlib.sha256(key.encode() + b"\0" + nonce.encode()).hexdigest()
 
 
 def test_a_green_pull_request_merges_at_its_head(rig):
@@ -36,13 +44,17 @@ def test_block_and_harden_on_one_id_need_a_followup_at_merge(ledger_rig, carried
     assert len(r.merge_calls()) == 1
 
 
-def test_the_merge_call_pins_the_argument_sha_and_sets_the_gates_squash_body(rig):
-    rig.run()
-    (call,) = rig.merge_calls()
+def test_the_merge_call_pins_the_argument_sha_and_sets_the_gates_squash_body_with_its_nonce(rig):
+    result = rig.run()
+    assert result.code == 0, result.err
+    (call,) = [call for call in rig.fake.raw_calls() if call[:2] == ["pr", "merge"]]
+    (nonce,) = rig.nonces()
+    assert re.fullmatch(r"[0-9a-f]{64}", nonce)
     assert call == [
         "pr", "merge", "https://github.com/octo/widget/pull/7", "--squash", "--match-head-commit", rig.repo.head,
-        "--body", f"Review-Gate-Merge: merge:octo/widget#7:{rig.repo.head}",
+        "--body", f"Review-Gate-Merge: merge:octo/widget#7:{rig.repo.head} {nonce}",
     ]
+    assert nonce not in result.out and nonce not in result.err
 
 
 def test_the_intent_is_written_before_the_merge_call_and_finished_after_merged_is_read(rig):
@@ -106,8 +118,9 @@ def test_a_started_state_on_a_closed_pull_request_never_issues_a_second_merge_ca
     assert "write_intent" not in rig.port.names()
 
 
-def test_a_started_state_reconciles_a_merge_github_reads_as_merged(rig):
+def test_a_started_state_never_finishes_a_merge_github_reads_as_merged(rig):
     from review_gate import merge
+    from review_gate.refusal import Refusal
 
     rig.port.state = "started"
     rig.fake.set_routes(rig.repo.routes())
@@ -131,11 +144,14 @@ def test_a_started_state_reconciles_a_merge_github_reads_as_merged(rig):
         err = io.StringIO()
         merge_called = False
 
-    code = merge.stage_merge(Gate)
-    assert code == 0
+    with pytest.raises(Refusal) as refused:
+        merge.stage_merge(Gate)
+    assert refused.value.name == "merge_not_by_gate", refused.value.line()
+    assert Gate.merge_called is False
     assert rig.merge_calls() == []
-    assert ("write_finished", ITEM, merge_key("octo/widget", 7, rig.repo.head), oid("merge")) in rig.port.calls
-    assert Gate.out.getvalue().startswith("merged ")
+    assert "write_finished" not in rig.port.names()
+    assert "close_items" not in rig.port.names()
+    assert Gate.out.getvalue() == ""
 
 
 def test_a_finished_state_refuses(rig):
@@ -145,13 +161,17 @@ def test_a_finished_state_refuses(rig):
     assert rig.merge_calls() == []
 
 
-def test_an_unrecorded_finish_exits_unconfirmed(rig):
+def test_an_unrecorded_finish_exits_unconfirmed_with_the_attempt_hash(rig):
     rig.port.finished_error = LedgerRefusal("locked", "db_locked")
     result = rig.run()
     assert result.code == 4
     assert result.reason == "merge_finish_unrecorded"
     assert result.out == ""
     assert "close_items" not in rig.port.names()
+    (nonce,) = rig.nonces()
+    key = merge_key("octo/widget", 7, rig.repo.head)
+    assert result.err.endswith(f" attempt={attempt(key, nonce)}\n"), result.err
+    assert nonce not in result.err
 
 
 def test_an_items_closure_failure_never_changes_the_merged_outcome(rig):
@@ -228,9 +248,16 @@ def test_a_refusal_from_the_merge_transport_exits_unconfirmed(rig, monkeypatch):
 
     monkeypatch.setattr(GhTransport, "run", transport)
     result = rig.run()
-    assert attempted == [rig.repo.merge_call]
+    (sent,) = attempted
+    assert sent[:-1] == rig.repo.merge_call[:-1]
+    nonce = sent[-1].rsplit(" ", 1)[-1]
+    assert re.fullmatch(r"[0-9a-f]{64}", nonce)
+    assert sent[-1] == f"{rig.repo.old_line} {nonce}"
     assert result.code == 4, "post-merge refusal must not report nothing merged"
     assert result.reason == "merge_unconfirmed"
+    key = merge_key("octo/widget", 7, rig.repo.head)
+    assert result.err.endswith(f" attempt={attempt(key, nonce)}\n"), result.err
+    assert nonce not in result.err
     assert "write_finished" not in rig.port.names()
 
 
@@ -248,3 +275,7 @@ def test_an_output_error_after_merge_exits_unconfirmed(rig, monkeypatch):
     assert rig.merge_calls() == [rig.repo.merge_call]
     assert result.code == 4, "post-merge exception must not report nothing merged"
     assert result.reason == "merge_unconfirmed"
+    (nonce,) = rig.nonces()
+    key = merge_key("octo/widget", 7, rig.repo.head)
+    assert result.err.endswith(f" attempt={attempt(key, nonce)}\n"), result.err
+    assert nonce not in result.err
