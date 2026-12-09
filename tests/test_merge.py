@@ -4,7 +4,6 @@ from __future__ import annotations
 import pytest
 
 from review_gate.gate import STAGE_ORDER
-from review_gate.merge import merge_argv
 from review_gate.records import merge_key
 
 from rig import ITEM, LedgerRefusal, oid
@@ -15,7 +14,7 @@ def test_a_green_pull_request_merges_at_its_head(rig):
     assert result.code == 0, result.err
     assert result.out == f"merged {rig.repo.url} head={rig.repo.head} merge_commit={oid('merge')}\n"
     assert result.err == ""
-    assert rig.merge_calls() == [merge_argv(rig.repo.url, rig.repo.head)]
+    assert rig.merge_calls() == [rig.repo.merge_call]
 
 
 @pytest.mark.parametrize("carried_harden", [False, True])
@@ -37,10 +36,13 @@ def test_block_and_harden_on_one_id_need_a_followup_at_merge(ledger_rig, carried
     assert len(r.merge_calls()) == 1
 
 
-def test_the_merge_call_pins_the_argument_sha(rig):
+def test_the_merge_call_pins_the_argument_sha_and_sets_the_gates_squash_body(rig):
     rig.run()
     (call,) = rig.merge_calls()
-    assert call == ["pr", "merge", rig.repo.url, "--squash", "--match-head-commit", rig.repo.head]
+    assert call == [
+        "pr", "merge", "https://github.com/octo/widget/pull/7", "--squash", "--match-head-commit", rig.repo.head,
+        "--body", f"Review-Gate-Merge: merge:octo/widget#7:{rig.repo.head}",
+    ]
 
 
 def test_the_intent_is_written_before_the_merge_call_and_finished_after_merged_is_read(rig):
@@ -94,9 +96,9 @@ def test_merged_at_another_head_is_not_confirmed(rig):
     assert "write_finished" not in rig.port.names()
 
 
-def test_a_started_state_on_entry_never_issues_a_second_merge_call(rig):
+def test_a_started_state_on_a_closed_pull_request_never_issues_a_second_merge_call(rig):
     rig.port.state = "started"
-    rig.repo.merged = {"state": "OPEN", "merged": False, "headRefOid": None, "mergeCommit": None}
+    rig.repo.merged = {"state": "CLOSED", "merged": False, "headRefOid": None, "mergeCommit": None}
     result = rig.run()
     assert result.code == 2
     assert result.reason == "merge_intent_unreconciled"
@@ -226,7 +228,7 @@ def test_a_refusal_from_the_merge_transport_exits_unconfirmed(rig, monkeypatch):
 
     monkeypatch.setattr(GhTransport, "run", transport)
     result = rig.run()
-    assert attempted == [merge_argv(rig.repo.url, rig.repo.head)]
+    assert attempted == [rig.repo.merge_call]
     assert result.code == 4, "post-merge refusal must not report nothing merged"
     assert result.reason == "merge_unconfirmed"
     assert "write_finished" not in rig.port.names()
@@ -243,6 +245,6 @@ def test_an_output_error_after_merge_exits_unconfirmed(rig, monkeypatch):
 
     monkeypatch.setattr("rig.io.StringIO", BrokenOutput)
     result = rig.run()
-    assert rig.merge_calls() == [merge_argv(rig.repo.url, rig.repo.head)]
+    assert rig.merge_calls() == [rig.repo.merge_call]
     assert result.code == 4, "post-merge exception must not report nothing merged"
     assert result.reason == "merge_unconfirmed"

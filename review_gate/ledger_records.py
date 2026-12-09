@@ -406,6 +406,11 @@ class LedgerRecords:
             if not result.created or result.state != "started":
                 refuse("merge_intent_unreconciled", key)
 
+    def resume_intent(self, item, key):
+        # A retry reads the record and writes nothing; write_intent stays the only creator.
+        if self.merge_state(item, key) != "started":
+            refuse("merge_intent_unreconciled", key)
+
     def write_finished(self, item, key, merge_commit):
         # Every accepted ledger version stores only key/pr/head; GitHub and stdout retain the merge commit.
         with self._open(write=True) as lg:

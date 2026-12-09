@@ -7,10 +7,13 @@ live GitHub reads. It never reads the pull request body as an input.
 ## Install
 
 review-gate is a Python command, not a Claude plugin, so it has no marketplace entry. Install the
-pinned release with pip:
+released tag with pipx, then set the two environment lines in the shell that runs it. Replace each
+placeholder with an absolute path:
 
 ```sh
-python3 -m pip install 'review-gate @ git+https://github.com/smithadifd/review-gate.git@v0.4.2'
+pipx install 'review-gate @ git+https://github.com/smithadifd/review-gate.git@v0.5.0'
+export PYTHONPATH=<ledger-hooks plugin root>
+export LEDGER_DB=<file>
 ```
 
 It reads the ledger through the ledger-hooks plugin that the public harness default installs; put
@@ -19,8 +22,8 @@ versions are exactly `0.6.1`, `0.6.2`, `0.6.3` and `0.7.0`. The manifest's versi
 them, and the imported ledger package must report the same version as the manifest; any other
 version, a range or a prefix refuses `ledger_version_unsupported`.
 
-**Status: bare CLI merge retired globally in the unreleased 0.5.0.** The install command above
-still names the latest published release. Valid `review-gate merge`, `python3 -m review_gate merge`
+**Status: bare CLI merge retired globally in 0.5.0.** The install command above
+names that release. Valid `review-gate merge`, `python3 -m review_gate merge`
 and direct `review_gate.cli.main` merge calls now refuse `cli_merge_requires_policy_entry`,
 exit 2, with empty stdout and one stderr line, before records, transport or store construction.
 Malformed argv keeps its existing grammar refusals. No environment, cwd or target repository
@@ -96,6 +99,26 @@ one `python -c` away. Bare `recover` still writes finish/close records without t
 pending-note protocol; that residual is tracked separately, not fixed here. No sole-shell
 enforcement is claimed before the official toolkit pin/tree integration.
 
+### Merging without a policy-bound entry
+
+An install with no policy-bound library entry has no merge command, since the bare CLI merge is
+retired. The step it can take is `check` followed by GitHub's own head-pinned merge, with the same
+head sha in both:
+
+```sh
+review-gate check <PR URL> <reviewed sha> --items <ID> --guard-patterns <FILE> && gh pr merge <PR URL> --squash --match-head-commit <reviewed sha>
+```
+
+`check` needs two recorded review lanes: it passes only when two deciding receipts from distinct
+lanes are recorded for that head (see [The stages](#the-stages)). Limits of this step:
+
+- Nothing forces it. Any person or tool can run `gh pr merge` without `check`.
+- No merge record is written. `check` writes nothing and `gh` writes nothing to the ledger, so the
+  item is not closed and no merge intent or finish event exists.
+- A change between `check` and the merge, other than a new head, goes unseen. `--match-head-commit`
+  refuses a moved head only; a withdrawn grant, a new receipt, a retarget or a CI change after the
+  `check` is not seen.
+
 ### Find or create the pull request's item
 
 Before the first review, run `review-gate item --pr <URL>`. It prints the one linking
@@ -131,7 +154,7 @@ store-level uniqueness remains follow-up `LEDGER-PR-LINK-UNIQUE1`.
 |---|---|---|
 | 0 | library merge completed and recorded | one stdout line: `merged <URL> head=<sha> merge_commit=<oid>` |
 | 0 | check passed stages 0 to 10; nothing written or merged | one stdout line: `would-merge <URL> head=<sha>` |
-| 2 | refused; nothing merged | one stderr line that starts with the refusal's name: `<name>: <detail>` |
+| 2 | refused; this run merged nothing | one stderr line that starts with the refusal's name: `<name>: <detail>` |
 | 4 | a library merge call was made and its outcome is not confirmed in the records | one stderr line: `merge_unconfirmed: ...` or `merge_finish_unrecorded: ...` |
 
 An error that escapes a stage is a named refusal (`internal_error`), never a traceback.
@@ -152,7 +175,7 @@ Bare CLI merge stops after argument validation, before stage 1.
 | 8 | CI | every run bound to this pull request by its trigger fields and created after READY is green at job grain (a skipped job is not success), and every workflow the pull request's paths select has such a run; with no workflow file, `unchecked_head` unless `grant:no-ci:<owner>/<repo>` stands |
 | 9 | main is green | for each selected workflow that runs on a push to the default branch at its tip, by its file path: main's newest push run is on the default branch's tip, or an ancestor when every later commit changes no path admitted by the tip's push path filter; the run is green at job grain, a skipped job only with a valid main-tree proof; red jobs only with an exact `--remediation=` and its grant |
 | 10 | recheck | the file list and the state read again, equal on every field; stages 3 to 7 and every grant asked again and equal; the default branch's tip is in the head and is the tip stage 9 judged |
-| 11 | merge | the write-ahead intent, then `gh pr merge <URL> --squash --match-head-commit <sha>`, then a read showing MERGED at that head, then the finished record, then the items closed |
+| 11 | merge | the write-ahead intent (on a retry, an unmerged read and `resume_intent`), then `gh pr merge <URL> --squash --match-head-commit <sha> --body "Review-Gate-Merge: <merge key>"`, then a read showing MERGED at that head with that line first in the merge commit's body, then the finished record, then the items closed |
 
 Stage 8 counts only runs created after the pull request was marked ready, so every workflow the merge needs must list `ready_for_review` in `on.pull_request.types`. A bare `pull_request:` uses GitHub's default types, which leave out `ready_for_review`, so flipping a draft to ready starts no run and stage 8 refuses `ci_no_runs`. A library caller may supply stage 8 through the keyword-only `gate.run(..., ci_stage=...)` or `gate.check(..., ci_stage=...)`; both take the same keyword-only arguments, and the command line never can replace stage 8.
 
@@ -228,15 +251,30 @@ file refuses. Model families are derived from anchored provider/model forms in `
 unknown models never satisfy this requirement. A standing head-bound exception can lift it.
 
 Stage 11 commits `review.merge-intent` before invoking GitHub and records `review.merge-done`
-only after confirming MERGED at the supplied head. Both records contain key, pull request and
-head; no accepted ledger version has a merge-commit field. The commit remains on GitHub and stdout.
+only after confirming its own merge: MERGED at the supplied head, with
+`Review-Gate-Merge: <merge key>` as the first body line of the merge commit (the line after the
+message's first blank line). The merge key is `merge:<owner>/<repo>#<N>:<head>`, with the
+repository casefolded. The merge call sets that line as the squash body and sets no subject.
+A pull request merged at that head without the line refuses `merge_not_by_gate` and is never
+recorded as finished: exit 2 before a merge call and in `recover`, exit 4 after a call (that line
+starts `merge_unconfirmed:` and then names `merge_not_by_gate`). Both records contain key, pull
+request and head; no accepted ledger version has a merge-commit field. The commit remains on
+GitHub and stdout.
 Closing an already closed item is a no-op; close failures can be retried through `recover`, except on a loop-managed item whose pull request the loop linked (ledger 0.7.0): the ledger refuses that close (`reserved-transition:loop-close`), and `recover` keeps refusing until the loop closes the item.
 
+A merge call that failed or was interrupted is retried by running the merge again. That run
+passes every stage again, then reads GitHub. When the read shows state OPEN, merged false, the
+same head and no merge commit, the records port's `resume_intent` is asked (it creates nothing
+and refuses unless the intent is started; its refusal means no call) and one merge call is made.
+A run never makes more than one. If the read shows the gate's own merge, the run records it
+with no call. Any other read makes no call. A pull request that already reads merged at stage 2
+refuses `pr_not_open` there; use `recover`. There is no reset-to-absent operation.
+
 `recover` never merges. After grammar and store admission it resolves the current item and
-requires a live MERGED read at the pinned head. Started writes done, then closes the items;
-finished only closes; absent refuses `merge_intent_missing`. A crash after intent while the
-pull request remains open refuses `merge_intent_unreconciled` on every retry: merge by hand
-then recover, or review a new head. There is no reset-to-absent operation.
+requires a live read of the gate's own merge at the pinned head. Started writes done, then closes
+the items; finished only closes; absent refuses `merge_intent_missing`. Any other merge at that
+head, including one made by a release before 0.6.0, which set no squash body, refuses
+`merge_not_by_gate` whatever the recorded state.
 
 
 ## Writing and importing receipts
@@ -541,6 +579,13 @@ Settlement is derived from verified receipt documents. A replacing record in a d
   push either. This is an accepted residual; the workflow's own file instead refuses because it
   is the definition being judged.
 - A grant withdrawn or a new receipt written after the final recheck and before the merge is not seen.
+- The squash body is built from public facts, so a merge made outside the gate with that exact line
+  reads as the gate's own.
+- On a branch that requires a merge queue, `gh pr merge` can queue the merge for later. Whether the
+  queued merge keeps the call's body has not been tested; if it does, it reads as the gate's own
+  although the gate did not judge the time or base it merged at.
+- Two runs for one head can both call GitHub, when one retries while another's call is in flight.
+  GitHub merges a pull request once, and both runs can report it merged.
 - A second item linking the pull request after intent makes later writes refuse `pr_item_ambiguous`;
   links cannot be removed through this command.
 - Tier is not judged against the change: a lighter-tier receipt counts for any change. No tier or

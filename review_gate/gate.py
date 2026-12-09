@@ -19,8 +19,8 @@ stage, and any refusal stops the run before the next:
 11. write-ahead and the merge (``merge``).
 
 Output: exit 0 with one stdout line on a confirmed, recorded merge; exit 2
-with one stderr line starting with the refusal's name when nothing was
-merged; exit 4 when a merge call was made and its outcome is not confirmed.
+with one stderr line starting with the refusal's name when this run merged
+nothing; exit 4 when a merge call was made and its outcome is not confirmed.
 Check exits 0 with ``would-merge <URL> head=<sha>`` after stage 10, or 2
 on refusal; it never enters stage 11.
 Any error that escapes a stage is reported as a named refusal
