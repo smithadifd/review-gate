@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.0 — 2026-12-08 (unreleased)
+## 0.6.0 — 2026-12-09
 
 - Retry a failed merge call: a run that finds the write-ahead intent started calls GitHub again only when the read shows the pull request OPEN, not merged, at the same head and with no merge commit, after passing every stage again. At most one merge call per run; `recover` still makes none.
 - Add the records port call `resume_intent(item, key)`, asked only on a retry and before the merge call. A custom port must supply it. `LedgerRecords` requires a started intent and creates nothing.
