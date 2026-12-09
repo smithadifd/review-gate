@@ -7,10 +7,13 @@ live GitHub reads. It never reads the pull request body as an input.
 ## Install
 
 review-gate is a Python command, not a Claude plugin, so it has no marketplace entry. Install the
-pinned release with pip:
+released tag with pipx, then set the two environment lines in the shell that runs it. Replace each
+placeholder with an absolute path:
 
 ```sh
-python3 -m pip install 'review-gate @ git+https://github.com/smithadifd/review-gate.git@v0.4.2'
+pipx install 'review-gate @ git+https://github.com/smithadifd/review-gate.git@v0.5.0'
+export PYTHONPATH=<ledger-hooks plugin root>
+export LEDGER_DB=<file>
 ```
 
 It reads the ledger through the ledger-hooks plugin that the public harness default installs; put
@@ -19,8 +22,8 @@ versions are exactly `0.6.1`, `0.6.2`, `0.6.3` and `0.7.0`. The manifest's versi
 them, and the imported ledger package must report the same version as the manifest; any other
 version, a range or a prefix refuses `ledger_version_unsupported`.
 
-**Status: bare CLI merge retired globally in the unreleased 0.5.0.** The install command above
-still names the latest published release. Valid `review-gate merge`, `python3 -m review_gate merge`
+**Status: bare CLI merge retired globally in 0.5.0.** The install command above
+names that release. Valid `review-gate merge`, `python3 -m review_gate merge`
 and direct `review_gate.cli.main` merge calls now refuse `cli_merge_requires_policy_entry`,
 exit 2, with empty stdout and one stderr line, before records, transport or store construction.
 Malformed argv keeps its existing grammar refusals. No environment, cwd or target repository
@@ -95,6 +98,26 @@ This retirement closes only the bare CLI dispatch. `gate.run` with raw `LedgerRe
 one `python -c` away. Bare `recover` still writes finish/close records without the toolkit
 pending-note protocol; that residual is tracked separately, not fixed here. No sole-shell
 enforcement is claimed before the official toolkit pin/tree integration.
+
+### Merging without a policy-bound entry
+
+An install with no policy-bound library entry has no merge command, since the bare CLI merge is
+retired. The step it can take is `check` followed by GitHub's own head-pinned merge, with the same
+head sha in both:
+
+```sh
+review-gate check <PR URL> <reviewed sha> --items <ID> --guard-patterns <FILE> && gh pr merge <PR URL> --squash --match-head-commit <reviewed sha>
+```
+
+`check` needs two recorded review lanes: it passes only when two deciding receipts from distinct
+lanes are recorded for that head (see [The stages](#the-stages)). Limits of this step:
+
+- Nothing forces it. Any person or tool can run `gh pr merge` without `check`.
+- No merge record is written. `check` writes nothing and `gh` writes nothing to the ledger, so the
+  item is not closed and no merge intent or finish event exists.
+- A change between `check` and the merge, other than a new head, goes unseen. `--match-head-commit`
+  refuses a moved head only; a withdrawn grant, a new receipt, a retarget or a CI change after the
+  `check` is not seen.
 
 ### Find or create the pull request's item
 
