@@ -11,7 +11,7 @@ released tag with pipx, then set the two environment lines in the shell that run
 placeholder with an absolute path:
 
 ```sh
-pipx install 'review-gate @ git+https://github.com/smithadifd/review-gate.git@v0.5.0'
+pipx install 'review-gate @ git+https://github.com/smithadifd/review-gate.git@v0.6.0'
 export PYTHONPATH=<ledger-hooks plugin root>
 export LEDGER_DB=<file>
 ```
