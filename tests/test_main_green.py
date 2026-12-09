@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import pytest
 
+from review_gate import gate
 from review_gate.records import no_ci_grant_id, remediation_grant_id
 
 from rig import LINT_DOCS_YML, fail, job, key, oid, ok, proof_jobs, run_doc
@@ -340,11 +341,31 @@ def reads_push_runs_of(rig, file_name):
     return any(f"actions/workflows/{file_name}/runs" in call for call in rig.endpoints())
 
 
-def test_a_pr_only_workflow_beside_a_green_push_workflow_is_not_judged(rig):
+def watch_selection(monkeypatch):
+    """Record the selected workflow set as stage nine receives it and as it leaves it (stage ten reads it)."""
+    seen = {}
+    real = dict(gate.STAGES)["main_green"]
+
+    def watched(current):
+        seen["before"] = dict(current.expected)
+        try:
+            return real(current)
+        finally:
+            seen["after"] = current.expected
+
+    monkeypatch.setattr(gate, "STAGES", tuple((name, watched if name == "main_green" else stage)
+                                              for name, stage in gate.STAGES))
+    return seen
+
+
+def test_a_pr_only_workflow_beside_a_green_push_workflow_is_not_judged(rig, monkeypatch):
     """The case that blocked every pull request: a selected workflow with no push trigger on main."""
     with_pr_only_identity(rig)
+    seen = watch_selection(monkeypatch)
     result = rig.run()
     assert result.code == 0, result.err
+    assert seen["before"] == {CI: "CI", IDENTITY: "Identity"}
+    assert seen["after"] == seen["before"], "stage nine must leave the selected workflow set, excluded one included, untouched"
     assert reads_push_runs_of(rig, "ci.yml")
     assert not reads_push_runs_of(rig, "identity.yml")
     assert len(rig.merge_calls()) == 1
@@ -362,13 +383,16 @@ def test_a_selected_workflow_with_no_push_run_on_the_default_branch_is_not_judge
 
 @pytest.mark.parametrize("tip_text", [PR_ONLY_YML, OTHER_BRANCH_YML, TAG_ONLY_YML],
                          ids=["pr-only", "other-branches-only", "tags-only"])
-def test_when_every_selected_workflow_has_no_push_run_the_stage_passes_and_keeps_the_tip(rig, tip_text):
+def test_when_every_selected_workflow_has_no_push_run_the_stage_passes_and_keeps_the_tip(rig, tip_text, monkeypatch):
     """No no-ci grant stands, no run is read, and stage ten still compares against the tip stage nine read."""
     rig.repo.head_workflows = {"ci.yml": tip_text}
     rig.repo.tip_workflows = {"ci.yml": tip_text}
     rig.repo.push_runs = {}
+    seen = watch_selection(monkeypatch)
     result = rig.run()
     assert result.code == 0, result.err
+    assert set(seen["before"]) == {CI}
+    assert seen["after"] == seen["before"], "stage nine must leave the selected workflow set, excluded one included, untouched"
     assert not any("/runs?branch=" in call for call in rig.endpoints())
     rig.repo.base_compare[0]["base_commit"]["sha"] = oid("tip moved")
     moved = rig.run()
