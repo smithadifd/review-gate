@@ -94,6 +94,11 @@ a promise: state can move before a policy-bound library merge, which decides aga
 Concurrent GitHub and ledger writers remain visible to the recheck; a stopped or repeated
 `check` leaves no intent or other ledger event to recover.
 
+This retirement closes only the bare CLI dispatch. `gate.run` with raw `LedgerRecords` stays
+one `python -c` away. Bare `recover` still writes finish/close records without the toolkit
+pending-note protocol; that residual is tracked separately, not fixed here. No sole-shell
+enforcement is claimed before the official toolkit pin/tree integration.
+
 ### Merging without a policy-bound entry
 
 An install with no policy-bound library entry has no merge command, since the bare CLI merge is
@@ -113,11 +118,6 @@ lanes are recorded for that head (see [The stages](#the-stages)). Limits of this
 - A change between `check` and the merge, other than a new head, goes unseen. `--match-head-commit`
   refuses a moved head only; a withdrawn grant, a new receipt, a retarget or a CI change after the
   `check` is not seen.
-
-This retirement closes only the bare CLI dispatch. `gate.run` with raw `LedgerRecords` stays
-one `python -c` away. Bare `recover` still writes finish/close records without the toolkit
-pending-note protocol; that residual is tracked separately, not fixed here. No sole-shell
-enforcement is claimed before the official toolkit pin/tree integration.
 
 ### Find or create the pull request's item
 
