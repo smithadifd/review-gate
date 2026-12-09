@@ -6,6 +6,7 @@
 - Add the records port call `resume_intent(item, key)`, asked only on a retry and before the merge call. A custom port must supply it. `LedgerRecords` requires a started intent and creates nothing.
 - Set the squash body to `Review-Gate-Merge: <merge key>`. A merge commit counts as the gate's only when that is its first body line; any other merge at the head refuses the new name `merge_not_by_gate` and is never recorded as finished. This includes `recover` on a merge made by an earlier release, which set no body: finish or check such records before upgrading.
 - `merge_argv` takes the merge key as a third argument, and the merged-state read now returns the merge commit's `message`.
+- Stage 9 no longer judges a selected workflow that does not run on a push to the default branch at the tip (pull-request-only, tag-only, or filtered to other branches): it has no push run on main to read, and stage 8 already required a green run of it on the exact head. The `main_workflow_no_push_trigger` refusal is removed. A selected file missing at the tip still refuses `main_workflow_added_or_renamed`, an unparseable `on` still refuses `workflow_paths_unreadable`, and every other stage 9 refusal is unchanged. Stage 9 reads only push runs on the default branch, so a workflow that gates main only through `schedule`, `workflow_run` or `merge_group` is not read by it.
 
 ## 0.5.0 — 2026-12-06
 

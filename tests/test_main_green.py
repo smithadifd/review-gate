@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import pytest
 
+from review_gate import gate
 from review_gate.records import no_ci_grant_id, remediation_grant_id
 
 from rig import LINT_DOCS_YML, fail, job, key, oid, ok, proof_jobs, run_doc
@@ -322,19 +323,161 @@ def test_a_workflow_the_pull_request_renames_refuses(rig):
     assert result.reason == "main_workflow_added_or_renamed", result.err
 
 
-def test_a_workflow_with_no_push_trigger_refuses(rig):
-    pr_only = "name: CI\non:\n  pull_request:\njobs: {}\n"
-    rig.repo.head_workflows = {"ci.yml": pr_only}
-    rig.repo.tip_workflows = {"ci.yml": pr_only}
-    result = rig.run()
-    assert result.reason == "main_workflow_no_push_trigger", result.err
+PR_ONLY_YML = "name: Identity\non:\n  pull_request:\njobs: {}\n"
+OTHER_BRANCH_YML = "name: CI\non:\n  pull_request:\n  push:\n    branches: [release/*]\njobs: {}\n"
+TAG_ONLY_YML = "name: CI\non:\n  pull_request:\n  push:\n    tags: ['v*']\njobs: {}\n"
+IDENTITY = ".github/workflows/identity.yml"
 
 
-def test_a_push_trigger_on_other_branches_only_refuses(rig):
-    other = "name: CI\non:\n  pull_request:\n  push:\n    branches: [release/*]\njobs: {}\n"
-    rig.repo.tip_workflows = {"ci.yml": other}
+def with_pr_only_identity(rig, tip_text=PR_ONLY_YML):
+    """ci.yml as usual, plus identity.yml, which stage 8 selects and which has no push trigger at the tip."""
+    rig.repo.head_workflows = {"ci.yml": rig.repo.head_workflows["ci.yml"], "identity.yml": PR_ONLY_YML}
+    rig.repo.tip_workflows = {"ci.yml": rig.repo.tip_workflows["ci.yml"], "identity.yml": tip_text}
+    rig.repo.pr_runs.append(run_doc(105, IDENTITY, head_sha=rig.repo.head))
+    rig.repo.jobs[105] = [job("identity")]
+
+
+def reads_push_runs_of(rig, file_name):
+    return any(f"actions/workflows/{file_name}/runs" in call for call in rig.endpoints())
+
+
+def watch_selection(monkeypatch):
+    """Record the selected workflow set as stage nine receives it and as it leaves it (stage ten reads it)."""
+    seen = {}
+    real = dict(gate.STAGES)["main_green"]
+
+    def watched(current):
+        seen["before"] = dict(current.expected)
+        try:
+            return real(current)
+        finally:
+            seen["after"] = current.expected
+
+    monkeypatch.setattr(gate, "STAGES", tuple((name, watched if name == "main_green" else stage)
+                                              for name, stage in gate.STAGES))
+    return seen
+
+
+def test_a_pr_only_workflow_beside_a_green_push_workflow_is_not_judged(rig, monkeypatch):
+    """The case that blocked every pull request: a selected workflow with no push trigger on main."""
+    with_pr_only_identity(rig)
+    seen = watch_selection(monkeypatch)
     result = rig.run()
-    assert result.reason == "main_workflow_no_push_trigger", result.err
+    assert result.code == 0, result.err
+    assert seen["before"] == {CI: "CI", IDENTITY: "Identity"}
+    assert seen["after"] == seen["before"], "stage nine must leave the selected workflow set, excluded one included, untouched"
+    assert reads_push_runs_of(rig, "ci.yml")
+    assert not reads_push_runs_of(rig, "identity.yml")
+    assert len(rig.merge_calls()) == 1
+
+
+@pytest.mark.parametrize("tip_text", [PR_ONLY_YML, OTHER_BRANCH_YML, TAG_ONLY_YML],
+                         ids=["pr-only", "other-branches-only", "tags-only"])
+def test_a_selected_workflow_with_no_push_run_on_the_default_branch_is_not_judged(rig, tip_text):
+    """A workflow that cannot run on a push to main has no push run to read; it is not a subject."""
+    with_pr_only_identity(rig, tip_text)
+    result = rig.run()
+    assert result.code == 0, result.err
+    assert not reads_push_runs_of(rig, "identity.yml")
+
+
+@pytest.mark.parametrize("tip_text", [PR_ONLY_YML, OTHER_BRANCH_YML, TAG_ONLY_YML],
+                         ids=["pr-only", "other-branches-only", "tags-only"])
+def test_when_every_selected_workflow_has_no_push_run_the_stage_passes_and_keeps_the_tip(rig, tip_text, monkeypatch):
+    """No no-ci grant stands, no run is read, and stage ten still compares against the tip stage nine read."""
+    rig.repo.head_workflows = {"ci.yml": tip_text}
+    rig.repo.tip_workflows = {"ci.yml": tip_text}
+    rig.repo.push_runs = {}
+    seen = watch_selection(monkeypatch)
+    result = rig.run()
+    assert result.code == 0, result.err
+    assert set(seen["before"]) == {CI}
+    assert seen["after"] == seen["before"], "stage nine must leave the selected workflow set, excluded one included, untouched"
+    assert not any("/runs?branch=" in call for call in rig.endpoints())
+    rig.repo.base_compare[0]["base_commit"]["sha"] = oid("tip moved")
+    moved = rig.run()
+    assert moved.reason == "main_moved_during_gate", moved.err
+
+
+@pytest.mark.parametrize("state,reason", [
+    ("red", "main_ci_red"), ("stale", "main_ci_run_stale"), ("missing", "main_ci_run_missing"),
+    ("pending", "main_ci_run_pending"), ("unproven-skip", "main_tree_proof_missing"),
+])
+def test_a_push_workflow_beside_a_pr_only_one_is_still_judged(rig, state, reason):
+    """Excluding the PR-only workflow leaves every other subject judged as before."""
+    with_pr_only_identity(rig)
+    if state == "red":
+        rig.repo.push_runs["ci.yml"][0]["conclusion"] = "failure"
+        rig.repo.jobs[201] = [job("unit", "failure")]
+    elif state == "stale":
+        rig.repo.push_runs["ci.yml"] = [push_run(201, CI, oid("older-tip"))]
+    elif state == "missing":
+        rig.repo.push_runs["ci.yml"] = []
+    elif state == "pending":
+        rig.repo.push_runs["ci.yml"][0]["status"] = "in_progress"
+    else:
+        rig.repo.jobs[201] = [job("test"), job("long tests", "skipped")]
+    result = rig.run()
+    assert result.reason == reason, result.err
+    assert rig.merge_calls() == []
+
+
+def test_a_pr_only_workflow_does_not_clear_a_workflow_the_pull_request_adds(rig):
+    """The existence check comes before the exclusion: a push workflow missing at the tip still refuses."""
+    with_pr_only_identity(rig)
+    rig.repo.head_workflows["build.yml"] = rig.repo.head_workflows["ci.yml"]
+    rig.repo.pr_runs.append(run_doc(106, ".github/workflows/build.yml", head_sha=rig.repo.head))
+    rig.repo.jobs[106] = [job("test")]
+    result = rig.run()
+    assert result.reason == "main_workflow_added_or_renamed", result.err
+    assert ".github/workflows/build.yml" in result.err
+    assert rig.merge_calls() == []
+
+
+def test_a_pr_only_workflow_the_pull_request_adds_refuses_as_added(rig):
+    """A selected file absent at the tip refuses even when its head text has no push trigger."""
+    with_pr_only_identity(rig)
+    del rig.repo.tip_workflows["identity.yml"]
+    result = rig.run()
+    assert result.reason == "main_workflow_added_or_renamed", result.err
+    assert IDENTITY in result.err
+
+
+def test_the_first_refusal_stays_in_path_order(rig):
+    """A missing file sorts before a stale push run, so it is the one that refuses."""
+    with_pr_only_identity(rig)
+    rig.repo.push_runs["ci.yml"] = [push_run(201, CI, oid("older-tip"))]
+    rig.repo.head_workflows["aaa.yml"] = rig.repo.head_workflows["ci.yml"]
+    rig.repo.pr_runs.append(run_doc(107, ".github/workflows/aaa.yml", head_sha=rig.repo.head))
+    rig.repo.jobs[107] = [job("test")]
+    result = rig.run()
+    assert result.reason == "main_workflow_added_or_renamed", result.err
+
+
+def test_a_pull_request_that_makes_a_push_workflow_pr_only_is_judged_by_the_tip(rig):
+    """The tip decides: the tip still has the push trigger, so its stale run refuses."""
+    rig.repo.head_workflows = {"ci.yml": PR_ONLY_YML}
+    rig.repo.push_runs["ci.yml"] = [push_run(201, CI, oid("older-tip"))]
+    result = rig.run()
+    assert result.reason == "main_ci_run_stale", result.err
+
+
+def test_a_pull_request_that_adds_a_push_trigger_is_not_judged_by_the_head(rig):
+    """The tip decides: the tip has no push trigger yet, so there is no run to read."""
+    rig.repo.tip_workflows = {"ci.yml": PR_ONLY_YML}
+    rig.repo.push_runs = {}
+    result = rig.run()
+    assert result.code == 0, result.err
+
+
+def test_a_branch_pattern_the_reader_cannot_parse_still_refuses_at_stage_nine(rig):
+    """A false no-push answer would now fail open, so an unreadable branch filter must refuse, not be excluded."""
+    rig.repo.tip_workflows = {
+        "ci.yml": "name: CI\non:\n  pull_request:\n  push:\n    branches: ['!main']\njobs: {}\n",
+    }
+    result = rig.run()
+    assert result.reason == "workflow_paths_unreadable", result.err
+    assert rig.merge_calls() == []
 
 
 def test_a_path_filtered_push_workflow_whose_tip_started_no_run_refuses(rig):
