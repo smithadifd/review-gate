@@ -640,13 +640,23 @@ def test_an_unverifiable_carried_nit_repeat_is_contradictory():
     contradictions("r", doc, "sol", peers)
 
 
+@pytest.mark.parametrize("breaks,computed", [("avail", "harden"), ("docs", "nit")])
+def test_a_carried_repeat_whose_tags_give_no_block_is_contradictory(breaks, computed):
+    entry = finding(cell="nit", breaks=breaks, cell_reason="repeat_untouched", repeats=1, residual_root=ID,
+                    reconcile={"answer": "same", "prior": ID, "requested_model": None, "served_model": None})
+    doc = rubric(nits_carried=[entry])
+    assert rc.rubric_harden("r", doc, 0) == []
+    detail = refused("receipt_contradictory", contradictions, "r", doc, "sol", [])
+    assert detail == f"r nits_carried f.py:1 repeat_untouched unverifiable (its tags give {computed}, not block)"
+
+
 def test_a_carried_note_keeps_the_weight_a_later_repeat_gave():
     note = finding(**UNTAGGED, cell="nit", cell_reason="minor-note", weight=WEIGHT, repeats=2, residual_root=ID)
     contradictions("r", rubric(nits_carried=[note]), "sol", [])
 
 
-def reasonless_nit(**changes):
-    """A receipt carrying one nit with no `cell_reason`; its tags give a block unless changed."""
+def carried_nit(**changes):
+    """A receipt carrying one nit; unchanged it has no `cell_reason` and its tags give a block."""
     entry = finding(**{"cell": "nit", "repeats": 1, "residual_root": ID, **changes})
     return entry, rubric(nits_carried=[entry])
 
@@ -657,17 +667,53 @@ def reasonless_nit(**changes):
     ({"file": None, "line": None, "breaks": "avail", "residual_root": None}, "unlocated"),
 ])
 def test_a_reasonless_carried_nit_with_block_tags_is_contradictory(changes, computed):
-    entry, doc = reasonless_nit(**changes)
+    entry, doc = carried_nit(**changes)
     assert rc.rubric_harden("r", doc, 0) == []  # the shape is sound; only the cell check can refuse
     detail = refused("receipt_contradictory", contradictions, "r", doc, "sol", [])
     assert detail == (f"r nits_carried {rc.entry_locator(entry)} cell=nit cell_reason=None, "
                       f"its tags give cell=block cell_reason={computed}")
 
 
-@pytest.mark.parametrize("changes", [{"breaks": "docs"}, {"breaks": "avail"}, {"cell_reason": "unprobed"}],
-                         ids=["tags-give-nit", "tags-give-harden", "has-a-reason"])
+@pytest.mark.parametrize("changes,computed", [
+    ({"cell_reason": "unprobed"}, None),
+    ({"cell_reason": "guard-file"}, None),
+    ({"cell_reason": "later-word"}, None),
+    ({"cell_reason": "guard-file", "file": "src/core/a.py", "breaks": "evidence"}, "guard-file"),
+    ({"cell_reason": "unlocated", "file": None, "line": None, "breaks": "avail", "residual_root": None},
+     "unlocated"),
+    ({"cell_reason": "later-word", "file": None, "line": 3, "breaks": "avail", "residual_root": None},
+     "unlocated"),
+], ids=["unprobed", "guard-file-word", "unknown-word", "guard-file-block", "unlocated-block",
+        "no-file-with-a-line"])
+def test_no_reason_excuses_a_carried_nit_with_block_tags(changes, computed):
+    entry, doc = carried_nit(**changes)
+    assert rc.rubric_harden("r", doc, 0) == []  # the shape is sound; only the cell check can refuse
+    detail = refused("receipt_contradictory", contradictions, "r", doc, "sol", [])
+    assert detail == (f"r nits_carried {rc.entry_locator(entry)} cell=nit cell_reason={changes['cell_reason']}, "
+                      f"its tags give cell=block cell_reason={computed}")
+
+
+def test_an_unlocated_carried_nit_with_a_bad_file_is_still_re_derived():
+    _, doc = carried_nit(file=5, line=None)
+    detail = refused("receipt_contradictory", contradictions, "r", doc, "sol", [])
+    assert detail == "r nits_carried 5:- cell=nit cell_reason=None, its tags give cell=block cell_reason=None"
+    assert refused("receipt_findings_unparseable", rc.rubric_harden, "r", doc, 0) == "r nits_carried[0] file=5"
+
+
+def test_a_carried_note_with_block_tags_is_refused_by_both_checks():
+    _, doc = carried_nit(cell_reason="minor-note")
+    detail = refused("receipt_contradictory", contradictions, "r", doc, "sol", [])
+    assert detail == "r nits_carried f.py:1 minor-note cell='nit' with tags"
+    detail = refused("receipt_findings_unparseable", rc.rubric_harden, "r", doc, 0)
+    assert detail == "r nits_carried[0] tag words with cell_reason='minor-note'"
+
+
+@pytest.mark.parametrize("changes", [
+    {"breaks": "docs"}, {"breaks": "avail"},
+    {"breaks": "docs", "cell_reason": "later-word"}, {"evidence": "read", "cell_reason": "unprobed"},
+], ids=["tags-give-nit", "tags-give-harden", "nit-with-a-reason", "harden-with-a-reason"])
 def test_other_carried_nits_read_as_the_toolkit_reads_them(changes):
-    _, doc = reasonless_nit(**changes)
+    _, doc = carried_nit(**changes)
     assert rc.rubric_harden("r", doc, 0) == []
     contradictions("r", doc, "sol", [])
 
@@ -675,9 +721,12 @@ def test_other_carried_nits_read_as_the_toolkit_reads_them(changes):
 @pytest.mark.parametrize("changes,fault", [
     ({"cell": "harden"}, "cell='harden'"), ({"reach": "Lane"}, "reach='Lane'"),
     ({"breaks": None}, "breaks=None"), ({"evidence": "[probed]"}, "evidence='[probed]'"),
+    ({"cell_reason": "untagged"}, "cell='nit' with cell_reason='untagged'"),
+    ({"cell_reason": "tag_invalid"}, "cell='nit' with cell_reason='tag_invalid'"),
+    ({"file": 5, "cell_reason": "unprobed"}, "file=5"),
 ])
 def test_a_misshapen_carried_nit_keeps_the_shape_refusal(changes, fault):
-    _, doc = reasonless_nit(**changes)
+    _, doc = carried_nit(**changes)
     contradictions("r", doc, "sol", [])
     assert refused("receipt_findings_unparseable", rc.rubric_harden, "r", doc, 0) == f"r nits_carried[0] {fault}"
 

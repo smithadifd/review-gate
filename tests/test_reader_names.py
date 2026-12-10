@@ -62,6 +62,15 @@ def test_raised_round_is_checked_on_the_file_store_only():
     assert (named(store), named(answer(derive_document, data))) == ("receipt_contradictory", None)
 
 
+@pytest.mark.parametrize("reason", [None, "unprobed", "guard-file", "later-word"])
+def test_a_carried_nit_with_block_tags_is_refused_on_the_file_store_only(reason):
+    carried = finding(cell="nit", line=2, repeats=1, cell_reason=reason)
+    carried["residual_root"] = rc.carried_id(carried)
+    data = receipt(finding(), round=2, prior_receipt={"sha256": "a" * 64}, nits_carried=[carried])
+    store = answer(lambda: rc.refuse_cell_contradictions("r", json.loads(data), "sol", [], guard_patterns=()))
+    assert (named(store), named(answer(derive_document, data))) == ("receipt_contradictory", None)
+
+
 def test_fixed_by_delta_outside_a_settled_sibling():
     doc = json.loads(receipt(finding(), fixed_by_delta=[finding()]))
     store = answer(lambda: rc.refuse_cell_contradictions("r", doc, "sol", [], guard_patterns=()))

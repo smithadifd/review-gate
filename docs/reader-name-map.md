@@ -46,7 +46,7 @@ does. The toolkit reads its own table, so it has no name for either.
 | settlement shapes in the event payload | there is no event payload; a document's settlement faults keep the names below | `receipt_settlement_unsupported` |
 | a `fixed_by_delta` entry outside a verified settled sibling | `receipt_contradictory` | `receipt_settlement_invalid` |
 | a `hardened_carried` entry in another cell (the toolkit accepts it) | `receipt_findings_unparseable` | `receipt_document_inconsistent`, unless `resolved_carried` names it |
-| a `nits_carried` entry stored `nit` with no `cell_reason` whose tags give a block (the toolkit accepts it) | `receipt_contradictory` | accepted |
+| a `nits_carried` entry stored `nit` whose tags give a block, with no `cell_reason` or one such as `unprobed`, `guard-file` or an unknown word (the toolkit accepts it) | `receipt_contradictory` | accepted |
 | model document faults | not ported yet; their names come with the model policy | not offered |
 | a directory inside the store cannot be listed | `receipt_unreadable` (not ported yet) | `receipt_store_unreadable`, from the store check in `review_gate/store.py` |
 

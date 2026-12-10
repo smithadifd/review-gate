@@ -1008,16 +1008,17 @@ def cell_problem(entry: dict, name: str, doc: dict, lane, peers: list, *, guard_
     return None
 
 
-def _reasonless_nit_gives_block(entry: dict, *, guard_patterns) -> bool:
-    """Whether `entry` is stored `nit` with no `cell_reason` while its tags give a block.
+def _nit_gives_block(entry: dict, *, guard_patterns) -> bool:
+    """Whether `entry` is stored `nit` while its tags give a block.
 
-    Another cell or an unknown tag word is not read here: findings_problem
-    refuses those under its own name.
+    Another cell, an unknown tag word, or a located entry whose file is not text
+    (matching it against the guard patterns would raise) is not read here:
+    findings_problem refuses those under its own name.
     """
     words = (("reach", REACH), ("breaks", BREAKS), ("evidence", EVIDENCE))
     return (
         entry.get("cell") == "nit"
-        and entry.get("cell_reason") is None
+        and (entry.get("line") is None or isinstance(entry.get("file"), (str, type(None))))
         and all(entry.get(key) in known for key, known in words)
         and tag_cell(entry, guard_patterns=guard_patterns)[0] == "block"
     )
@@ -1035,8 +1036,9 @@ def refuse_cell_contradictions(
     `settle` record set aside, must then be a well-formed block entry whose
     cell cell_problem re-derives. Every rubric receipt's `findings`,
     `hardened_carried` and `blocks_carried` entry goes through cell_problem. Of
-    `nits_carried` so do the `repeat_untouched` entries, and an entry stored
-    `nit` with no `cell_reason` whose tags give a block. A carried entry's
+    `nits_carried` so do the `repeat_untouched` entries, and every other entry
+    stored `nit` whose tags give a block, whatever its `cell_reason` (an
+    unreadable BUG's reason passes here and fails findings_problem). A carried entry's
     `raised_round`, when present, is a whole round from 1 below the receipt's
     own. Refuses `receipt_contradictory`. The runner's `touched`
     is trusted: no diff is recomputed. A legacy receipt (no severity_rubric)
@@ -1083,11 +1085,11 @@ def refuse_cell_contradictions(
     )
     for name in ("findings", "hardened_carried", "blocks_carried", "nits_carried"):
         for entry in doc.get(name) or []:
-            # Two kinds of carried nit are re-derived: a repeat, and a reasonless
-            # one whose tags give a block. A Minor note is not: a later repeat may
-            # have replaced its weight.
+            # Two kinds of carried nit are re-derived: a repeat, and any other
+            # whose tags give a block. A Minor note has no tags, so it is not: a
+            # later repeat may have replaced its weight.
             if (name == "nits_carried" and entry.get("cell_reason") != REPEAT_REASON
-                    and not _reasonless_nit_gives_block(entry, guard_patterns=guard_patterns)):
+                    and not _nit_gives_block(entry, guard_patterns=guard_patterns)):
                 continue
             problem = cell_problem(entry, name, doc, lane, peers, guard_patterns=guard_patterns)
             if problem is not None and superseded and guard_file_drift(entry, guard_patterns=guard_patterns):
