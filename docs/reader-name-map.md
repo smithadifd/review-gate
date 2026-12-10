@@ -52,7 +52,7 @@ path reads no index and no receipt file.
 | `receipt_index_symlink`, `receipt_index_missing`, `receipt_index_unreadable`, `receipt_index_unparseable` | `review-run.index` is a symlink, absent, not a readable file, or has a line outside its seven fields | the same name | not offered |
 | `receipt_hardlinked` | the index or a receipt has a second link | `receipt_hardlinked` | not offered; its database files refuse `db_hardlinked` |
 | `receipt_symlink` | a symlinked directory or `*.json`, or one that resolves outside the store | `receipt_symlink` | not offered |
-| `receipt_unrecognised` | a `*.json` that is neither `review-run.json` nor a divergence waiver at its path, or that waiver path with a newline after it | `receipt_unrecognised` | not offered |
+| `receipt_unrecognised` | a `*.json` that is neither `review-run.json` nor a divergence waiver at its path | `receipt_unrecognised` | not offered |
 | `receipt_not_indexed` | no index line names these bytes at this path | `receipt_not_indexed` | not offered |
 | `receipt_unparseable` | a receipt is not a readable regular file or not JSON | `receipt_unparseable` | not offered |
 

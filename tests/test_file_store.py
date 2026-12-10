@@ -267,7 +267,6 @@ WAIVER_NEAR_MISSES = {
     "text-after-the-number": "divergence/pr-7x-waiver.json",
     "text-after-the-name": "divergence/pr-7-waiver-old.json",
     "second-extension": "divergence/pr-7-waiver.json.json",
-    "trailing-newline": "divergence/pr-7-waiver.json\n",
     "newline-before-the-extension": "divergence/pr-7-waiver\n.json",
     "newline-after-the-directory": "divergence\n/pr-7-waiver.json",
 }

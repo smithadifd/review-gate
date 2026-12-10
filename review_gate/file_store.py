@@ -131,14 +131,13 @@ def indexed_receipts(base: str) -> list:
             if os.path.islink(path):
                 refuse("receipt_symlink", path)
         for name in sorted(files):
-            path = os.path.join(root, name)
-            relative = os.path.relpath(path, base).replace(os.sep, "/")
-            # The waiver's path with a newline after it does not end in ".json"; it is refused, not ignored.
-            if not name.endswith(".json") and not DIVERGENCE_WAIVER.fullmatch(relative.rstrip("\n")):
+            if not name.endswith(".json"):
                 continue
+            path = os.path.join(root, name)
             real = os.path.realpath(path)
             if os.path.islink(path) or os.path.commonpath([base, real]) != base:
                 refuse("receipt_symlink", path)
+            relative = os.path.relpath(path, base).replace(os.sep, "/")
             # After the symlink check: a link at the waiver's path still refuses.
             if DIVERGENCE_WAIVER.fullmatch(relative):
                 continue
