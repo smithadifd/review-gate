@@ -46,6 +46,7 @@ does. The toolkit reads its own table, so it has no name for either.
 | settlement shapes in the event payload | there is no event payload; a document's settlement faults keep the names below | `receipt_settlement_unsupported` |
 | a `fixed_by_delta` entry outside a verified settled sibling | `receipt_contradictory` | `receipt_settlement_invalid` |
 | model document faults | not ported yet; their names come with the model policy | not offered |
+| a directory inside the store cannot be listed | `receipt_unreadable` (not ported yet) | `receipt_store_unreadable`, from the store check in `review_gate/store.py` |
 
 ## Names for later port steps
 
@@ -62,4 +63,5 @@ stay byte for byte when their code is ported.
   `receipt_reparse_chain_stale`.
 
 The store folder checks already live in `review_gate/store.py` under the
-toolkit's names.
+toolkit's names, except the unlistable directory in the table above. The step
+that ports the file-store checks must answer `receipt_unreadable` there.

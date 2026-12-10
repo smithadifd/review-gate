@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.0 — 2026-12-10 (unreleased)
+
+- Add `review_gate.reconcile`: the file-store receipt reader's pure rules for cells, finding ids, diff hunks, reconcile, carry and finding validation, ported from the toolkit with its refusal names kept byte for byte (`docs/reader-name-map.md`). It reads the cell table, finding id, minor-note weight and repeat rule from `receipt_cells`, and takes guard patterns from the caller. Nothing on the merge path calls it: `LedgerRecords` answers and token shapes are unchanged.
+
 ## 0.6.0 — 2026-12-09
 
 - Retry a failed merge call: a run that finds the write-ahead intent started calls GitHub again only when the read shows the pull request OPEN, not merged, at the same head and with no merge commit, after passing every stage again. At most one merge call per run; `recover` still makes none.
