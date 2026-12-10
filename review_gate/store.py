@@ -71,15 +71,25 @@ SANDBOX_ROOTS_FILE = "sandbox-roots.txt"
 ABSENT = (errno.ENOENT, errno.ENOTDIR)
 
 
-def _read_bytes(path: str, unreadable: str) -> bytes:
-    """The bytes of a regular file, opened without following a final symlink or blocking."""
+def _read_bytes(path: str, unreadable: str, single_link: bool = False) -> bytes:
+    """The bytes of a regular file, opened without following a final symlink or blocking.
+
+    With ``single_link``, a file with a second hardlink refuses: a lane holding
+    the other name could rewrite these bytes without touching the store.
+    """
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         refuse(unreadable, path)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        status = os.fstat(fd)
+        if not stat.S_ISREG(status.st_mode):
             refuse(unreadable, f"{path} (not a regular file)")
+        if single_link and status.st_nlink != 1:
+            refuse(
+                "receipt_hardlinked",
+                f"{path} ({status.st_nlink} links; a lane could rewrite it through another name)",
+            )
         chunks = []
         while True:
             chunk = os.read(fd, 1 << 16)
