@@ -2,6 +2,10 @@
 import copy
 from functools import partial
 import hashlib
+import json
+import os
+from pathlib import Path
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -761,8 +765,8 @@ def test_a_misshapen_carried_nit_keeps_the_shape_refusal(changes, fault):
 # Guard matching.
 
 @pytest.mark.parametrize("pattern,path,matched", [
-    ("a/**/./x.py", "a/x.py", False), ("a/**//x.py", "a/x.py", False), ("a/**/", "a/b", False),
-    ("a/b/../**", "a/x.py", False), ("", "a/..", True), ("?", "a/..", False), (".*", "a/..", False),
+    ("a/**/./x.py", "a/x.py", True), ("a/**//x.py", "a/x.py", True), ("a/**/", "a/b", True),
+    ("a/b/../**", "a/x.py", True), ("", "a/..", True), ("?", "a/..", False), (".*", "a/..", False),
     (".", "a/..", False), ("a/./x.py", "a/x.py", True), ("a/x.py", "./a//x.py", True),
     ("A/**", "a/b/C", True), ("x", "../../x", False), ("/a", "/../a", True), ("/a/b", "//a/./b", False),
 ])
@@ -774,7 +778,7 @@ def test_the_file_store_cells_leave_the_records_matcher_alone():
     entry = finding(file="a/b", reach="owner", breaks="evidence", cell_reason="guard-file")
     patterns = ("a/**/",)
     assert receipt_cells.tag_cell(entry, guard_patterns=patterns) == ("block", "guard-file")
-    assert rc.tag_cell(entry, guard_patterns=patterns) == ("harden", None)
+    assert rc.tag_cell(entry, guard_patterns=patterns) == ("block", "guard-file")
     refused("receipt_contradictory", rc.refuse_cell_contradictions, "r", rubric([entry]), "sol", [],
             guard_patterns=patterns)
 
@@ -881,3 +885,144 @@ def test_only_guard_drift_is_excused_by_a_successor():
 def test_guard_patterns_are_required(call):
     refused("guard_set_missing", call)
     refused("guard_set_malformed", call, guard_patterns="docs/**")
+
+
+# Globstar patterns that normalization changes. Every name here is invented.
+
+RESPELLED = "./orchard/**"
+IN_ORCHARD = "orchard/pear.py"
+
+
+@pytest.mark.parametrize("pattern,path", [
+    (RESPELLED, IN_ORCHARD), ("orchard//**", IN_ORCHARD), ("orchard/**/./pear.py", IN_ORCHARD),
+    ("orchard/shed/../**", IN_ORCHARD), ("**/orchard/", "x/orchard"), ("Orchard/./**", "orchard/Pear.py"),
+    ("/orchard/./**", "/orchard/pear.py"), ("../orchard//**", "../orchard/pear.py"),
+])
+def test_a_globstar_pattern_is_normalized_as_the_records_path_does(pattern, path):
+    assert receipt_cells.guard_match(path, guard_patterns=(pattern,)) == [pattern]
+    assert rc.guard_match(path, guard_patterns=(pattern,)) == [pattern]
+
+
+@pytest.mark.parametrize("path", [IN_ORCHARD, "pear.py", "orchard/shed/pear.py"])
+def test_no_parent_segment_cancels_a_globstar(path):
+    patterns = ("orchard/**/../pear.py",)
+    assert receipt_cells.guard_match(path, guard_patterns=patterns) == []
+    assert rc.guard_match(path, guard_patterns=patterns) == []
+
+
+INSTALLED_LIST_ENV = "REVIEW_GATE_TEST_GUARD_PATHS"
+
+
+def _respellings(pattern):
+    root = "/" if pattern.startswith("/") else ""
+    rest = pattern[len(root):]
+    return (root + "./" + rest, root + "gone/../" + rest,
+            root + rest.replace("/", "//"), root + rest.replace("/", "/./"))
+
+
+def _sample_paths(pattern):
+    parts = [None if part == "**" else re.sub(r"[*?]", "x", part) for part in pattern.split("/")]
+    for spread in ((), ("d1",), ("d1", "d2")):
+        path = "/".join(piece for part in parts for piece in (spread if part is None else (part,)))
+        if path:
+            yield path
+
+
+def test_both_matchers_name_the_same_installed_patterns():
+    """Over the installed toolkit's guard list. A failure names entry positions, never entry text."""
+    source = Path(os.environ.get(INSTALLED_LIST_ENV) or Path.home() / "claude-toolkit" / "guard-paths.json")
+    if not source.is_file():
+        pytest.skip(f"no installed guard list; {INSTALLED_LIST_ENV} gives the path of a guard-paths.json")
+    patterns = receipt_cells.require_guard_patterns(json.loads(source.read_text(encoding="utf-8"))["patterns"])
+    globbed = [position for position, pattern in enumerate(patterns) if "**" in pattern.split("/")]
+    assert globbed, "the installed list has no pattern with a ** segment to respell"
+    differing, unnamed = set(), set()
+    for position, pattern in enumerate(patterns):
+        for path in _sample_paths(pattern):
+            if rc.guard_match(path, guard_patterns=patterns) != receipt_cells.guard_match(
+                    path, guard_patterns=patterns):
+                differing.add(position)
+    # An entry already in normal form cannot show the difference, so each is also respelled.
+    for position in globbed:
+        for spelled in _respellings(patterns[position]):
+            named = False
+            for path in _sample_paths(patterns[position]):
+                ledger = receipt_cells.guard_match(path, guard_patterns=(spelled,))
+                named = named or bool(ledger)
+                if rc.guard_match(path, guard_patterns=(spelled,)) != ledger:
+                    differing.add(position)
+            if not named:
+                unnamed.add(position)
+    differing, unnamed = sorted(differing), sorted(unnamed)
+    assert not differing, "the two matchers differ at these entry positions"
+    assert not unnamed, "no sample path is named for these entry positions"
+
+
+# A stored cell stands only when the as-written and the normalized reading both give it.
+
+def stored_harden(path):
+    """A plain harden: the cell the tags give while no pattern covers `path`."""
+    entry = finding(file=path, breaks="evidence", cell="harden")
+    return entry, rubric([entry]), []
+
+
+def stored_block(path):
+    """A guard-file block: the cell the tags give once a pattern covers `path`."""
+    entry = finding(file=path, breaks="evidence", cell="block", cell_reason="guard-file")
+    return entry, rubric([entry]), []
+
+
+def stored_repeat(path):
+    """A repeat harden whose earlier receipt is in the store; its tags must give a block."""
+    prior = finding(file=path, breaks="evidence", cell="harden")
+    ident = rc.carried_id(prior)
+    entry = dict(prior, cell_reason="repeat_untouched", residual_of=ident, residual_root=ident,
+                 reconcile={"answer": "same", "prior": ident})
+    return entry, rubric([entry], reconcile_base=HEAD), [("sol", rubric([prior], round=1))]
+
+
+def store_answers(shape, path, pattern):
+    """(cell_problem's answer, the refusal of refuse_cell_contradictions or None)."""
+    entry, doc, peers = shape(path)
+    problem = rc.cell_problem(entry, "findings", doc, "sol", peers, guard_patterns=(pattern,))
+    try:
+        rc.refuse_cell_contradictions("r", doc, "sol", peers, guard_patterns=(pattern,))
+    except Refusal as exc:
+        return problem, (exc.name, exc.detail)
+    return problem, None
+
+
+@pytest.mark.parametrize("shape,problem", [
+    (stored_harden, "cell=harden cell_reason=None, its tags give cell=block cell_reason=guard-file"),
+    (stored_block, "cell=block cell_reason=guard-file, its tags give cell=harden cell_reason=None"),
+    (stored_repeat, "repeat_untouched unverifiable (its tags give harden, not block)"),
+], ids=["plain-harden", "guard-file-block", "repeat-harden"])
+def test_a_respelled_globstar_pattern_leaves_no_stored_cell_both_readings_give(shape, problem):
+    assert store_answers(shape, IN_ORCHARD, RESPELLED) == (
+        problem, ("receipt_contradictory", f"r findings {IN_ORCHARD}:1 {problem}"))
+
+
+def test_the_repeat_rule_alone_reads_a_respelled_globstar_as_written():
+    entry, doc, peers = stored_repeat(IN_ORCHARD)
+    assert rc.repeat_problem(entry, "findings", doc, "sol", peers, guard_patterns=(RESPELLED,)) == (
+        "repeat_untouched unverifiable (its tags give harden, not block)")
+
+
+@pytest.mark.parametrize("shape,path,pattern", [
+    (stored_block, IN_ORCHARD, "orchard/**"), (stored_repeat, IN_ORCHARD, "orchard/**"),
+    # As written still folds case and still reads either spelling of the file.
+    (stored_block, "./ORCHARD//pear.py", "Orchard/**"), (stored_repeat, "./ORCHARD//pear.py", "Orchard/**"),
+    # A file neither reading covers keeps its plain harden.
+    (stored_harden, "meadow/pear.py", RESPELLED),
+])
+def test_a_cell_both_readings_give_is_accepted(shape, path, pattern):
+    assert store_answers(shape, path, pattern) == (None, None)
+
+
+def test_drift_under_a_respelled_globstar_is_projected_and_still_excused():
+    entry, doc, _ = stored_harden(IN_ORCHARD)
+    patterns = (RESPELLED,)
+    assert rc.guard_file_drift(entry, guard_patterns=patterns)
+    assert rc.carry_guard_file_drift(doc, guard_patterns=patterns)["open_bugs"] == 1
+    # A superseded round's plain harden is excused as guard drift, so it is not refused anew.
+    rc.refuse_cell_contradictions("r", doc, "sol", [("sol", successor())], guard_patterns=patterns)

@@ -3,9 +3,13 @@
 Ported from the toolkit's receipt reader. The cell table, the finding id, the
 minor-note weight and the repeat rule are the ones in ``receipt_cells``; this
 module adds what the file store reads beyond them and keeps the toolkit's
-refusal names byte for byte (``docs/reader-name-map.md``). Guard matching is
-the toolkit's too (``guard_match`` here). No I/O. Nothing on the merge path
-calls it, so ``LedgerRecords`` answers are what they were.
+refusal names byte for byte (``docs/reader-name-map.md``). Guard matching in
+the file store (``guard_match`` here) normalizes every pattern as the
+ledger-records path does. A stored cell must also hold with a pattern that has
+a `**` segment read only as written, so normalizing such a pattern refuses more
+receipts and admits none; there this module may refuse a receipt the toolkit
+accepts. No I/O. Nothing on the merge path calls it, so ``LedgerRecords``
+answers are what they were.
 
 Guard patterns come from the caller on every call that can need them. Absence
 refuses ``guard_set_missing``; it is never read as an empty set.
@@ -16,8 +20,8 @@ import re
 
 from . import receipt_cells
 from .receipt_cells import (
-    BREAKS, EVIDENCE, FINDING_ID, OID, REACH, WEIGHT_KEYS, carried_id, is_count,
-    minor_note_weight, pattern_match, require_guard_patterns, root_of,
+    BREAKS, EVIDENCE, FINDING_ID, OID, REACH, WEIGHT_KEYS, _normalized_pattern, carried_id,
+    is_count, minor_note_weight, pattern_match, require_guard_patterns, root_of,
 )
 from .receipt_document import CELLS, DIGEST
 from .refusal import Refusal, refuse
@@ -105,10 +109,10 @@ def _guard_normalize(path: str) -> str:
 def guard_match(path: str, *, guard_patterns=None) -> list:
     """The patterns covering either spelling of `path`, as the file store reads them.
 
-    ``receipt_cells.guard_match`` serves the ledger-records path and answers
-    otherwise in two places: it also normalizes a pattern that has a `**`
-    segment, and it reads a path that normalizes to nothing as `.`, not as
-    empty.
+    Patterns are normalized by the function ``receipt_cells.guard_match`` uses
+    on the ledger-records path: a `**` segment stays, and no `..` cancels it.
+    That matcher answers otherwise in one place: it reads a path that
+    normalizes to nothing as `.`, not as empty.
     """
     patterns = require_guard_patterns(guard_patterns)
     folded = path.casefold()
@@ -116,12 +120,23 @@ def guard_match(path: str, *, guard_patterns=None) -> list:
     matches = []
     for pattern in patterns:
         written = pattern.casefold()
-        # A globstar is not a filesystem segment: do not collapse it or its parents.
-        canonical = written if "**" in written.split("/") else _guard_normalize(written) or written
+        canonical = _normalized_pattern(written)
         if any(pattern_match(spelling, candidate)
                for spelling in (written, canonical) for candidate in (folded, normalized)):
             matches.append(pattern)
     return matches
+
+
+def _guard_match_as_written(path: str, *, guard_patterns=None) -> list:
+    """``guard_match`` with a pattern that has a `**` segment read only as written."""
+    matched = guard_match(path, guard_patterns=guard_patterns)
+    folded = path.casefold()
+    spellings = (folded, _guard_normalize(folded))
+    return [
+        pattern for pattern in matched
+        if "**" not in pattern.casefold().split("/")
+        or any(pattern_match(pattern.casefold(), spelling) for spelling in spellings)
+    ]
 
 
 def tag_cell(entry: dict, *, guard_patterns=None) -> tuple:
@@ -973,8 +988,10 @@ def repeat_problem(entry: dict, name: str, doc: dict, lane, peers: list, *, guar
     """Why `entry`'s `repeat_untouched` cell is not re-derivable from the store, or None."""
     require_guard_patterns(guard_patterns)
     # A plain list, as in lane_receipt_before. carry_forward takes a carried nit from nits_carried too.
+    # A repeat needs tags that give a block, and normalizing a pattern only adds matches, so what
+    # verifies as written verifies under `guard_match` too: this one reading is both of them.
     return _file_store_names(receipt_cells.repeat_problem, entry, name, doc, lane, list(peers),
-                             guard_patterns=guard_patterns, match=guard_match,
+                             guard_patterns=guard_patterns, match=_guard_match_as_written,
                              carried_nits=name == "nits_carried")
 
 
@@ -1001,11 +1018,13 @@ def cell_problem(entry: dict, name: str, doc: dict, lane, peers: list, *, guard_
         return None
     if reason == REPEAT_REASON:
         return repeat_problem(entry, name, doc, lane, peers, guard_patterns=guard_patterns)
-    computed = tag_cell(entry, guard_patterns=guard_patterns)
-    if (entry.get("cell"), reason) != computed:
-        return "cell=%s cell_reason=%s, its tags give cell=%s cell_reason=%s" % (
-            entry.get("cell"), reason, computed[0], computed[1],
-        )
+    # Both readings must give the stored cell, so normalizing can refuse more and never admits.
+    for match in (_guard_match_as_written, guard_match):
+        computed = _file_store_names(receipt_cells.tag_cell, entry, guard_patterns=guard_patterns, match=match)
+        if (entry.get("cell"), reason) != computed:
+            return "cell=%s cell_reason=%s, its tags give cell=%s cell_reason=%s" % (
+                entry.get("cell"), reason, computed[0], computed[1],
+            )
     return None
 
 
