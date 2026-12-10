@@ -3,7 +3,8 @@
 Receipt authority is the reserved event, except merge harden ids come from its
 verified document through the writer's derivation.
 Verified sibling documents supply settlement authority; their projections bind
-to each event. Stage tokens retain event identities and grant elections.
+to each event. Earlier slots on a lane's prior_receipt chain pass the sibling
+grammar only. Stage tokens retain event identities and grant elections.
 """
 from __future__ import annotations
 
@@ -256,10 +257,50 @@ class LedgerRecords:
                     or any(isinstance(f, dict) and f.get("residual_of") is not None
                            for f in document.get("findings") or ())):
                 provenance().bind((event,))
+        self._check_prior_chains(lg, subject, item, lanes.values(), documents)
         counted = tuple(e for e in lanes.values() if e.payload["verdict"] in ("approved", "changes_requested"))
         if len(counted) < 2:
             refuse("receipts_insufficient", "two distinct deciding lanes are required")
         return counted
+
+    def _check_prior_chains(self, lg, subject, item, newest, newest_documents):
+        """Apply the sibling grammar to every slot on each lane's prior_receipt chain.
+
+        A link resolves as the writer resolves it: the verified document's digest names
+        exactly one earlier event, of the same lane at the round below, and the naming
+        event's payload agrees. History is neither bound nor derived.
+        """
+        from .receipt_document import parse_document
+        from .settlement import check_slot
+        history = None
+        # Kept apart from verified_documents: hardening parses every entry of that one.
+        contents = {}
+        for event in newest:
+            document = newest_documents[event.id]
+            while event.payload["round"] >= 2:
+                if history is None:
+                    history = self._events(lg, subject, item, current=False, verified_documents=contents)
+                lane, below = event.payload["lane"], event.payload["round"] - 1
+                link = document.get("prior_receipt")
+                digest = link.get("sha256") if isinstance(link, dict) else None
+                found = [e for e in history if e.id < event.id and e.payload["doc_sha256"] == digest]
+                if (len(found) != 1
+                        or (found[0].payload["lane"], found[0].payload["round"]) != (lane, below)
+                        or event.payload.get("prior_receipt") != found[0].id):
+                    refuse("receipt_prior_mismatch", str(event.id))
+                event = found[0]
+                # The whole slot, including siblings recorded after the round that named it.
+                wanted = tuple(event.payload[key] for key in ("lane", "round", "head"))
+                slot = sorted((e for e in history
+                               if (e.payload["lane"], e.payload["round"], e.payload["head"]) == wanted),
+                              key=lambda e: e.id)
+                documents = {e.id: parse_document(contents[e.id]) for e in slot}
+                earlier = []
+                if any("settled_from" in doc for doc in documents.values()):
+                    earlier = [parse_document(contents[e.id]) for e in history
+                               if e.payload["lane"] == wanted[0] and e.payload["round"] < wanted[1]]
+                check_slot(slot, documents, earlier)
+                document = documents[event.id]
 
     def receipts(self, subject, item):
         with self._open() as lg:
