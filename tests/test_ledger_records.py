@@ -748,6 +748,279 @@ def test_reparse_still_refuses(ledger_rig):
     assert r.merge_calls() == []
 
 
+# The sibling rules also hold on every slot of each lane's prior_receipt chain.
+
+RAISED_HEAD, OLD_HEAD, SPARE_HEAD = "b" * 40, "c" * 40, "d" * 40
+
+
+def refused_before_merge(r, name, detail):
+    result = r.run()
+    assert r.merge_calls() == [], f"merged past the chain check, exit {result.code}"
+    assert (result.code, result.reason) == (2, name), result.err
+    assert result.err.strip() == f"{name}: {detail}", result.err
+
+
+def clean_lane(r):
+    from test_receipt_writer import document, write
+    return write(r, document(r, lane="claude", served_model="claude-opus-x"))
+
+
+def next_round(r, prior_sha256, round_, **changes):
+    """A later round that names a prior document and carries nothing, through review-gate's writer."""
+    from test_receipt_writer import document, write
+    return write(r, document(r, round=round_, prior_receipt={"sha256": prior_sha256}, **changes))
+
+
+def unchecked(r, data, **fields):
+    """Append, through the ledger's own writer, a document review-gate's writer refuses."""
+    from ledger import open_ledger
+    from ledger.receipts import write_receipt
+    from receipt_policy import derive_document
+    with open_ledger(r.db, create=False) as lg:
+        return write_receipt(lg, ITEM, dict(derive_document(data).fields, base=r.repo.base_oid, **fields), data)
+
+
+def old_round_one(r, **changes):
+    from test_receipt_writer import document, write
+    return write(r, document(r, **{"reviewed_head": RAISED_HEAD, **changes}))
+
+
+def carried_round_two(r, lane="sol"):
+    """r1 raises a block and r2, at an old head, carries it. Returns r1, r2 and r2's bytes."""
+    from test_receipt_runner_documents import cells, entry, first_round, second_round
+    from test_receipt_writer import write
+    bug = entry("Raised bug", "block", evidence="probed")
+    raised = first_round(r, [bug], lane=lane, reviewed_head=RAISED_HEAD)
+    data = second_round(r, raised, lane=lane, reviewed_head=OLD_HEAD, blocks_carried=[bug],
+                        reconcile_base=RAISED_HEAD, cells=cells(block=1), open_bugs=1)
+    return raised, write(r, data), data
+
+
+def settle_round_two(r, source, data, *, group=False, **changes):
+    """The settlement sibling that clears r2's block."""
+    from test_receipt_writer import write
+    from test_settlement import settled
+    final = dict(settled(json.loads(data)), **changes)
+    final["settled_from"]["sha256"] = source.payload["doc_sha256"]
+    if group:
+        final["fixed_by_delta"][0]["settle"]["group"] = "unsupported"
+    return write(r, json.dumps(final).encode())
+
+
+def stored_document(r, event):
+    from ledger import open_ledger
+    from ledger.verbs.doc import verified_content
+    r.port.database_paths()
+    with open_ledger(r.db, create=False) as lg:
+        attached = next(e for e in lg.events(kind="doc.attached")
+                        if e.payload["sha256"] == event.payload["doc_sha256"])
+    return json.loads(verified_content(attached, r.port.root))
+
+
+def relink(r, event, target):
+    """Point a written round, document and payload, at an event both writers refuse as its prior."""
+    from hashlib import sha256
+    value = dict(stored_document(r, event), prior_receipt={"sha256": target.payload["doc_sha256"]})
+    replace_runner_document(r, event, value)
+    corrupt_event(r, event.id, payload=dict(event.payload, prior_receipt=target.id,
+                                            doc_sha256=sha256(json.dumps(value).encode()).hexdigest()))
+
+
+def receipt_identities(*events):
+    return tuple((e.id, "review.receipt", 1, json.dumps(e.payload, sort_keys=True)) for e in events)
+
+
+def test_group_settled_earlier_round_refuses(ledger_rig):
+    r = ledger_rig
+    _, source, data = carried_round_two(r)
+    sibling = settle_round_two(r, source, data, group=True)
+    next_round(r, sibling.payload["doc_sha256"], 3)
+    clean_lane(r)
+    refused_before_merge(r, "receipt_settlement_group_unsupported", f"{sibling.id} group")
+
+
+def test_reparsed_single_event_earlier_round_refuses(ledger_rig):
+    from test_receipt_writer import document
+    r = ledger_rig
+    first = old_round_one(r)
+    second = unchecked(r, document(r, round=2, reviewed_head=OLD_HEAD,
+                                   prior_receipt={"sha256": first.payload["doc_sha256"]},
+                                   reparsed_from={"sha256": "f" * 64}), prior_receipt=first.id)
+    next_round(r, second.payload["doc_sha256"], 3)
+    clean_lane(r)
+    refused_before_merge(r, "receipt_reparse_unsupported", f"{second.id} reparse")
+
+
+def test_reparsed_round_two_steps_back_refuses(ledger_rig):
+    from test_receipt_writer import document
+    r = ledger_rig
+    first = unchecked(r, document(r, reviewed_head=RAISED_HEAD, reparsed_from={"sha256": "f" * 64}))
+    second = next_round(r, first.payload["doc_sha256"], 2, reviewed_head=OLD_HEAD)
+    next_round(r, second.payload["doc_sha256"], 3)
+    clean_lane(r)
+    refused_before_merge(r, "receipt_reparse_unsupported", f"{first.id} reparse")
+
+
+def test_ordinary_settled_earlier_round_still_merges(ledger_rig):
+    r = ledger_rig
+    _, source, data = carried_round_two(r)
+    sibling = settle_round_two(r, source, data)
+    third = next_round(r, sibling.payload["doc_sha256"], 3)
+    other = clean_lane(r)
+    result = r.run()
+    assert result.code == 0, result.err
+    assert r.port.receipts(r.subject, ITEM) == (receipt_identities(third, other), None, None)
+    assert len(r.merge_calls()) == 1
+
+
+def test_prior_link_to_another_lane_refuses(ledger_rig):
+    r = ledger_rig
+    claude = {"lane": "claude", "served_model": "claude-opus-x"}
+    first = old_round_one(r)
+    second = next_round(r, first.payload["doc_sha256"], 2, reviewed_head=OLD_HEAD)
+    other_first = old_round_one(r, **claude)
+    other = next_round(r, other_first.payload["doc_sha256"], 2, **claude)
+    third = next_round(r, second.payload["doc_sha256"], 3)
+    relink(r, third, other)
+    refused_before_merge(r, "receipt_prior_mismatch", str(third.id))
+
+
+def test_prior_link_that_skips_a_round_refuses(ledger_rig):
+    r = ledger_rig
+    raised, source, data = carried_round_two(r)
+    sibling = settle_round_two(r, source, data, group=True)
+    third = next_round(r, sibling.payload["doc_sha256"], 3)
+    clean_lane(r)
+    relink(r, third, raised)
+    refused_before_merge(r, "receipt_prior_mismatch", str(third.id))
+
+
+@pytest.mark.parametrize("twin", ["before-the-naming-round", "after-the-naming-round"])
+def test_prior_digest_resolves_exactly_once_below_the_naming_round(ledger_rig, twin):
+    r = ledger_rig
+    first = old_round_one(r)
+    second = next_round(r, first.payload["doc_sha256"], 2, reviewed_head=OLD_HEAD)
+
+    def other_slot():
+        return next_round(r, first.payload["doc_sha256"], 2, reviewed_head=SPARE_HEAD)
+
+    spare = other_slot() if twin == "before-the-naming-round" else None
+    third = next_round(r, second.payload["doc_sha256"], 3)
+    spare = spare or other_slot()
+    # A second event, in another slot, now holds the digest the third round names.
+    corrupt_event(r, spare.id, payload=dict(spare.payload, doc_sha256=second.payload["doc_sha256"]))
+    clean_lane(r)
+    if twin == "before-the-naming-round":
+        refused_before_merge(r, "receipt_prior_mismatch", str(third.id))
+    else:
+        result = r.run()
+        assert result.code == 0, result.err
+        assert len(r.merge_calls()) == 1
+
+
+def test_payload_prior_that_disagrees_with_the_document_refuses(ledger_rig):
+    r = ledger_rig
+    first = old_round_one(r)
+    second = next_round(r, first.payload["doc_sha256"], 2, reviewed_head=OLD_HEAD)
+    third = next_round(r, second.payload["doc_sha256"], 3)
+    clean_lane(r)
+    corrupt_event(r, third.id, payload=dict(third.payload, prior_receipt=first.id))
+    refused_before_merge(r, "receipt_prior_mismatch", str(third.id))
+
+
+@pytest.mark.parametrize("form", ["absent", "bare-string", "other-key", "upper-case", "trailing-space"])
+def test_earlier_round_without_an_exact_prior_link_refuses(ledger_rig, form):
+    from hashlib import sha256
+    r = ledger_rig
+    first = old_round_one(r)
+    second = next_round(r, first.payload["doc_sha256"], 2, reviewed_head=OLD_HEAD)
+    digest = first.payload["doc_sha256"]
+    value = stored_document(r, second)
+    if form == "absent":
+        del value["prior_receipt"]
+    else:
+        value["prior_receipt"] = {"bare-string": digest, "other-key": {"digest": digest},
+                                  "upper-case": {"sha256": digest.upper()},
+                                  "trailing-space": {"sha256": digest + " "}}[form]
+    replace_runner_document(r, second, value)
+    next_round(r, sha256(json.dumps(value).encode()).hexdigest(), 3)
+    clean_lane(r)
+    refused_before_merge(r, "receipt_prior_mismatch", str(second.id))
+
+
+@pytest.mark.parametrize("when", ["before-the-run", "between-the-passes"])
+def test_group_sibling_joining_a_named_slot_later_refuses(ledger_rig, when):
+    from ledger import open_ledger
+    r = ledger_rig
+    _, source, data = carried_round_two(r)
+    # The third round names the plain r2; the group sibling is recorded after it.
+    next_round(r, source.payload["doc_sha256"], 3)
+    clean_lane(r)
+    if when == "before-the-run":
+        sibling = settle_round_two(r, source, data, group=True)
+        refused_before_merge(r, "receipt_settlement_group_unsupported", f"{sibling.id} group")
+        return
+    transport = r.fake.transport()
+    added = []
+
+    class ChangingGh:
+        def run(self, argv):
+            if not added and argv[:2] == ["api", f"repos/{r.repo.slug}/git/ref/heads/main"]:
+                added.append(settle_round_two(r, source, data, group=True))
+            return transport.run(argv)
+
+    result = r.run(gh=ChangingGh())
+    assert added, "the sibling was never recorded"
+    assert r.merge_calls() == [], f"merged past the chain check, exit {result.code}"
+    assert result.reason == "receipt_settlement_group_unsupported", result.err
+    with open_ledger(r.db, create=False) as lg:
+        assert lg.events(kind="review.merge-intent") == []
+
+
+def test_every_deciding_lane_chain_is_walked(ledger_rig):
+    r = ledger_rig
+    clean_lane(r)
+    _, source, data = carried_round_two(r)
+    sibling = settle_round_two(r, source, data, group=True)
+    next_round(r, sibling.payload["doc_sha256"], 3)
+    refused_before_merge(r, "receipt_settlement_group_unsupported", f"{sibling.id} group")
+
+
+def test_chain_of_a_lane_whose_newest_round_crashed_is_walked(ledger_rig):
+    from test_receipt_writer import document, write
+    r = ledger_rig
+    clean_lane(r)
+    write(r, document(r))
+    _, source, data = carried_round_two(r, lane="third")
+    sibling = settle_round_two(r, source, data, group=True)
+    next_round(r, sibling.payload["doc_sha256"], 3, lane="third", verdict="crashed", open_bugs=None)
+    refused_before_merge(r, "receipt_settlement_group_unsupported", f"{sibling.id} group")
+
+
+@pytest.mark.parametrize("stage", ["receipts", "open_bugs", "hardening"])
+def test_plain_chain_tokens_hold_only_the_deciding_receipts(ledger_rig, stage):
+    r = ledger_rig
+    thirds = []
+    # Both lanes share heads, and r1 and r2 share one: only lane and round keep their slots apart.
+    for changes in ({}, {"lane": "claude", "served_model": "claude-opus-x"}):
+        first = old_round_one(r, reviewed_head=OLD_HEAD, **changes)
+        second = next_round(r, first.payload["doc_sha256"], 2, reviewed_head=OLD_HEAD, **changes)
+        thirds.append(next_round(r, second.payload["doc_sha256"], 3, **changes))
+    identities = receipt_identities(*thirds)
+    expected = {"receipts": (identities, None, None), "open_bugs": (identities, ()),
+                "hardening": (identities, (), tuple((e.id, ()) for e in thirds))}
+    assert getattr(r.port, stage)(r.subject, ITEM) == expected[stage]
+
+
+def test_invalid_ordinary_settlement_in_an_earlier_round_refuses(ledger_rig):
+    r = ledger_rig
+    _, source, data = carried_round_two(r)
+    sibling = settle_round_two(r, source, data, settle_reason="Too short.")
+    next_round(r, sibling.payload["doc_sha256"], 3)
+    clean_lane(r)
+    refused_before_merge(r, "receipt_settlement_invalid", f"{sibling.id} record")
+
+
 @pytest.mark.parametrize("damage,name", [
     ("missing", "receipt_doc_missing"), ("path", "receipt_doc_not_inline"),
     ("bytes", "receipt_doc_altered")])
