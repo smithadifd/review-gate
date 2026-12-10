@@ -645,6 +645,43 @@ def test_a_carried_note_keeps_the_weight_a_later_repeat_gave():
     contradictions("r", rubric(nits_carried=[note]), "sol", [])
 
 
+def reasonless_nit(**changes):
+    """A receipt carrying one nit with no `cell_reason`; its tags give a block unless changed."""
+    entry = finding(**{"cell": "nit", "repeats": 1, "residual_root": ID, **changes})
+    return entry, rubric(nits_carried=[entry])
+
+
+@pytest.mark.parametrize("changes,computed", [
+    ({}, None), ({"cell_reason": None}, None),
+    ({"file": "src/core/a.py", "breaks": "evidence"}, "guard-file"),
+    ({"file": None, "line": None, "breaks": "avail", "residual_root": None}, "unlocated"),
+])
+def test_a_reasonless_carried_nit_with_block_tags_is_contradictory(changes, computed):
+    entry, doc = reasonless_nit(**changes)
+    assert rc.rubric_harden("r", doc, 0) == []  # the shape is sound; only the cell check can refuse
+    detail = refused("receipt_contradictory", contradictions, "r", doc, "sol", [])
+    assert detail == (f"r nits_carried {rc.entry_locator(entry)} cell=nit cell_reason=None, "
+                      f"its tags give cell=block cell_reason={computed}")
+
+
+@pytest.mark.parametrize("changes", [{"breaks": "docs"}, {"breaks": "avail"}, {"cell_reason": "unprobed"}],
+                         ids=["tags-give-nit", "tags-give-harden", "has-a-reason"])
+def test_other_carried_nits_read_as_the_toolkit_reads_them(changes):
+    _, doc = reasonless_nit(**changes)
+    assert rc.rubric_harden("r", doc, 0) == []
+    contradictions("r", doc, "sol", [])
+
+
+@pytest.mark.parametrize("changes,fault", [
+    ({"cell": "harden"}, "cell='harden'"), ({"reach": "Lane"}, "reach='Lane'"),
+    ({"breaks": None}, "breaks=None"), ({"evidence": "[probed]"}, "evidence='[probed]'"),
+])
+def test_a_misshapen_carried_nit_keeps_the_shape_refusal(changes, fault):
+    _, doc = reasonless_nit(**changes)
+    contradictions("r", doc, "sol", [])
+    assert refused("receipt_findings_unparseable", rc.rubric_harden, "r", doc, 0) == f"r nits_carried[0] {fault}"
+
+
 # Guard matching.
 
 @pytest.mark.parametrize("pattern,path,matched", [
