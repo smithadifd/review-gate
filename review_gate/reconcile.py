@@ -3,8 +3,9 @@
 Ported from the toolkit's receipt reader. The cell table, the finding id, the
 minor-note weight and the repeat rule are the ones in ``receipt_cells``; this
 module adds what the file store reads beyond them and keeps the toolkit's
-refusal names byte for byte (``docs/reader-name-map.md``). No I/O. Nothing on
-the merge path calls it, so ``LedgerRecords`` answers are what they were.
+refusal names byte for byte (``docs/reader-name-map.md``). Guard matching is
+the toolkit's too (``guard_match`` here). No I/O. Nothing on the merge path
+calls it, so ``LedgerRecords`` answers are what they were.
 
 Guard patterns come from the caller on every call that can need them. Absence
 refuses ``guard_set_missing``; it is never read as an empty set.
@@ -16,7 +17,7 @@ import re
 from . import receipt_cells
 from .receipt_cells import (
     BREAKS, EVIDENCE, FINDING_ID, OID, REACH, WEIGHT_KEYS, carried_id, is_count,
-    minor_note_weight, require_guard_patterns, root_of,
+    minor_note_weight, pattern_match, require_guard_patterns, root_of,
 )
 from .receipt_document import CELLS, DIGEST
 from .refusal import Refusal, refuse
@@ -82,9 +83,50 @@ def cell(reach, breaks, evidence, located, guard) -> tuple:
     return _file_store_names(receipt_cells.cell, reach, breaks, evidence, located, guard)
 
 
+def _guard_normalize(path: str) -> str:
+    """POSIX lexical normalization, with an empty relative result left empty."""
+    root = ""
+    if path.startswith("/"):
+        root = "//" if path.startswith("//") and not path.startswith("///") else "/"
+    parts = []
+    for segment in path.split("/"):
+        if not segment or segment == ".":
+            continue
+        if segment == "..":
+            if parts and parts[-1] != "..":
+                parts.pop()
+                continue
+            if root:
+                continue
+        parts.append(segment)
+    return root + "/".join(parts)
+
+
+def guard_match(path: str, *, guard_patterns=None) -> list:
+    """The patterns covering either spelling of `path`, as the file store reads them.
+
+    ``receipt_cells.guard_match`` serves the ledger-records path and answers
+    otherwise in two places: it also normalizes a pattern that has a `**`
+    segment, and it reads a path that normalizes to nothing as `.`, not as
+    empty.
+    """
+    patterns = require_guard_patterns(guard_patterns)
+    folded = path.casefold()
+    normalized = _guard_normalize(folded)
+    matches = []
+    for pattern in patterns:
+        written = pattern.casefold()
+        # A globstar is not a filesystem segment: do not collapse it or its parents.
+        canonical = written if "**" in written.split("/") else _guard_normalize(written) or written
+        if any(pattern_match(spelling, candidate)
+               for spelling in (written, canonical) for candidate in (folded, normalized)):
+            matches.append(pattern)
+    return matches
+
+
 def tag_cell(entry: dict, *, guard_patterns=None) -> tuple:
     """The (cell, reason) a tagged entry's own file and line give."""
-    return _file_store_names(receipt_cells.tag_cell, entry, guard_patterns=guard_patterns)
+    return _file_store_names(receipt_cells.tag_cell, entry, guard_patterns=guard_patterns, match=guard_match)
 
 
 def id_locator(ident):
@@ -664,7 +706,8 @@ def findings_problem(value, name: str):
     `nits_carried` entries are nit entries that also need `repeats`, the number
     of rounds that raised the root (a whole number of at least 1), and
     `residual_root`, the root's id (None only for an entry with no locator).
-    `blocks_carried` entries are block entries.
+    `blocks_carried` entries are block entries and `hardened_carried` entries
+    harden entries, whether or not `resolved_carried` names them.
     """
     if not isinstance(value, list):
         return "%s is not a list" % name
@@ -678,6 +721,8 @@ def findings_problem(value, name: str):
                 problem = "cell=%r" % (entry.get("cell"),)
             elif entry.get("residual_root") is None and carried_id(entry) is not None:
                 problem = "residual_root=None"
+        if problem is None and name == "hardened_carried" and entry.get("cell") != "harden":
+            problem = "cell=%r" % (entry.get("cell"),)
         if problem is None and name == "blocks_carried" and entry.get("cell") != "block":
             problem = "cell=%r" % (entry.get("cell"),)
         if problem is not None:
@@ -929,7 +974,7 @@ def repeat_problem(entry: dict, name: str, doc: dict, lane, peers: list, *, guar
     require_guard_patterns(guard_patterns)
     # A plain list, as in lane_receipt_before.
     return _file_store_names(receipt_cells.repeat_problem, entry, name, doc, lane, list(peers),
-                             guard_patterns=guard_patterns)
+                             guard_patterns=guard_patterns, match=guard_match)
 
 
 def cell_problem(entry: dict, name: str, doc: dict, lane, peers: list, *, guard_patterns=None):
@@ -974,9 +1019,10 @@ def refuse_cell_contradictions(
     as a settled sibling; each of that sibling's `fixed_by_delta` entries, its
     `settle` record set aside, must then be a well-formed block entry whose
     cell cell_problem re-derives. Every rubric receipt's `findings`,
-    `hardened_carried` and `blocks_carried` entry goes through cell_problem. A
-    carried entry's `raised_round`, when present, is a whole round from 1 below
-    the receipt's own. Refuses `receipt_contradictory`. The runner's `touched`
+    `hardened_carried` and `blocks_carried` entry goes through cell_problem, and
+    so does every `repeat_untouched` entry of `nits_carried`. A carried entry's
+    `raised_round`, when present, is a whole round from 1 below the receipt's
+    own. Refuses `receipt_contradictory`. The runner's `touched`
     is trusted: no diff is recomputed. A legacy receipt (no severity_rubric)
     has no cells to re-derive.
     """
@@ -1019,8 +1065,12 @@ def refuse_cell_contradictions(
         doc, lane, peers if superseding_peers is None else superseding_peers,
         historical=historical,
     )
-    for name in ("findings", "hardened_carried", "blocks_carried"):
+    for name in ("findings", "hardened_carried", "blocks_carried", "nits_carried"):
         for entry in doc.get(name) or []:
+            # Of the carried nits only the repeats are re-derived: a later repeat
+            # may have replaced a Minor note's weight.
+            if name == "nits_carried" and entry.get("cell_reason") != REPEAT_REASON:
+                continue
             problem = cell_problem(entry, name, doc, lane, peers, guard_patterns=guard_patterns)
             if problem is not None and superseded and guard_file_drift(entry, guard_patterns=guard_patterns):
                 continue

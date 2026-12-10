@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from receipt_policy import GUARD_PATTERNS
-from review_gate import reconcile as rc
+from review_gate import receipt_cells, reconcile as rc
 from review_gate.receipt_cells import ReceiptPeers
 from review_gate.refusal import Refusal
 
@@ -608,6 +608,75 @@ def test_file_store_repeat_never_picks_between_two_prior_receipts():
     entry, doc, siblings = two_siblings()
     problem = repeat_problem(entry, "findings", doc, "sol", siblings)
     assert problem is not None and "no round 1 receipt" in problem, problem
+
+
+@pytest.mark.parametrize("cell,breaks", [("block", "gate"), ("nit", "docs")])
+def test_hardened_carried_holds_only_hardens(cell, breaks):
+    entry = finding(cell=cell, breaks=breaks)
+    # A confirmed fix is checked too: the list's cell is read before resolution.
+    for doc in (rubric(hardened=[entry]), rubric(hardened=[entry], resolved_carried=[entry])):
+        detail = refused("receipt_findings_unparseable", rc.rubric_harden, "r", doc, 0)
+        assert detail == f"r hardened_carried[0] cell='{cell}'"
+
+
+def carried_repeat_nit():
+    """Tags that give a block, stored as a repeat nit, and the receipts that raised it."""
+    prior = finding(cell="nit")
+    ident = rc.carried_id(prior)
+    entry = dict(prior, cell_reason="repeat_untouched", residual_of=ident, residual_root=ident,
+                 reconcile={"answer": "same", "prior": ident, "requested_model": None, "served_model": None})
+    carried = dict(rc.recoordinate(entry, {}), repeats=1)
+    one = rubric([prior], round=1)
+    two = rubric([entry], reconcile_base=HEAD, reviewed_head=OTHER_HEAD)
+    three = rubric(nits_carried=[carried], round=3, reconcile_base=OTHER_HEAD, reconcile_diff_sha256="c" * 64)
+    return three, [("sol", one), ("sol", two)]
+
+
+def test_an_unverifiable_carried_nit_repeat_is_contradictory():
+    doc, peers = carried_repeat_nit()
+    assert rc.rubric_harden("r", doc, 0) == []  # the counts agree; only the cell check can refuse
+    detail = refused("receipt_contradictory", contradictions, "r", doc, "sol", [])
+    assert detail.startswith("r nits_carried f.py:1 repeat_untouched unverifiable (no round 2"), detail
+    contradictions("r", doc, "sol", peers)
+
+
+def test_a_carried_note_keeps_the_weight_a_later_repeat_gave():
+    note = finding(**UNTAGGED, cell="nit", cell_reason="minor-note", weight=WEIGHT, repeats=2, residual_root=ID)
+    contradictions("r", rubric(nits_carried=[note]), "sol", [])
+
+
+# Guard matching.
+
+@pytest.mark.parametrize("pattern,path,matched", [
+    ("a/**/./x.py", "a/x.py", False), ("a/**//x.py", "a/x.py", False), ("a/**/", "a/b", False),
+    ("a/b/../**", "a/x.py", False), ("", "a/..", True), ("?", "a/..", False), (".*", "a/..", False),
+    (".", "a/..", False), ("a/./x.py", "a/x.py", True), ("a/x.py", "./a//x.py", True),
+    ("A/**", "a/b/C", True), ("x", "../../x", False), ("/a", "/../a", True), ("/a/b", "//a/./b", False),
+])
+def test_guard_matching_answers_as_the_file_store_does(pattern, path, matched):
+    assert rc.guard_match(path, guard_patterns=(pattern,)) == ([pattern] if matched else [])
+
+
+def test_the_file_store_cells_leave_the_records_matcher_alone():
+    entry = finding(file="a/b", reach="owner", breaks="evidence", cell_reason="guard-file")
+    patterns = ("a/**/",)
+    assert receipt_cells.tag_cell(entry, guard_patterns=patterns) == ("block", "guard-file")
+    assert rc.tag_cell(entry, guard_patterns=patterns) == ("harden", None)
+    refused("receipt_contradictory", rc.refuse_cell_contradictions, "r", rubric([entry]), "sol", [],
+            guard_patterns=patterns)
+
+
+def test_the_repeat_rule_matches_guard_files_the_same_way_at_every_depth():
+    # Under the empty pattern only the file store reads "a/.." as a guard file.
+    prior = finding(file="a/..", breaks="evidence", cell="harden")
+    ident = rc.carried_id(prior)
+    entry = dict(prior, cell_reason="repeat_untouched", residual_of=ident, residual_root=ident,
+                 reconcile={"answer": "same", "prior": ident})
+    one = rubric([prior], round=1)
+    two = rubric([entry], reconcile_base=HEAD, reviewed_head=OTHER_HEAD)
+    three = rubric(hardened=[entry], round=3, reconcile_base=OTHER_HEAD)
+    peers = [("sol", one), ("sol", two)]
+    assert rc.repeat_problem(entry, "hardened_carried", three, "sol", peers, guard_patterns=("",)) is None
 
 
 # Stored cells.

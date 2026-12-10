@@ -146,11 +146,12 @@ def minor_note_weight(description) -> tuple:
     return dict(zip(WEIGHT_KEYS, exact.groups())), None
 
 
-def tag_cell(entry: dict, *, guard_patterns=None) -> tuple:
+def tag_cell(entry: dict, *, guard_patterns=None, match=guard_match) -> tuple:
+    """`match` is the file store's own matcher there; the records path takes the default."""
     require_guard_patterns(guard_patterns)
     file, line = entry.get("file"), entry.get("line")
     located = file is not None and line is not None
-    guard = located and bool(guard_match(file, guard_patterns=guard_patterns))
+    guard = located and bool(match(file, guard_patterns=guard_patterns))
     return cell(entry.get("reach"), entry.get("breaks"), entry.get("evidence"), located, guard)
 
 
@@ -192,13 +193,13 @@ def lane_receipt_before(doc: dict, lane, peers):
     return peers.effective_prior(earlier) if isinstance(peers, ReceiptPeers) else None
 
 
-def repeat_problem(entry: dict, name: str, doc: dict, lane, peers, *, guard_patterns=None):
+def repeat_problem(entry: dict, name: str, doc: dict, lane, peers, *, guard_patterns=None, match=guard_match):
     record = entry.get("reconcile")
     if not isinstance(record, dict) or record.get("answer") != "same":
         return "repeat_untouched unverifiable (no recorded Reconcile: same answer)"
     if entry.get("cell") not in ("harden", "nit"):
         return "repeat_untouched unverifiable (cell %r is not harden or nit)" % (entry.get("cell"),)
-    derived_cell = tag_cell(entry, guard_patterns=guard_patterns)[0]
+    derived_cell = tag_cell(entry, guard_patterns=guard_patterns, match=match)[0]
     if derived_cell != "block":
         return "repeat_untouched unverifiable (its tags give %s, not block)" % derived_cell
     earlier = lane_receipt_before(doc, lane, peers)
@@ -217,7 +218,7 @@ def repeat_problem(entry: dict, name: str, doc: dict, lane, peers, *, guard_patt
                     and candidate.get("cell") == entry.get("cell")
                     and candidate.get("reconcile") == record
                     and repeat_problem(candidate, earlier_name, earlier, lane, peers,
-                                       guard_patterns=guard_patterns) is None
+                                       guard_patterns=guard_patterns, match=match) is None
                 ):
                     return None
         return "repeat_untouched unverifiable (round %s of lane %s raised no verified entry with root %s)" % (

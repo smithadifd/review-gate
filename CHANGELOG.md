@@ -2,7 +2,7 @@
 
 ## 0.7.0 — 2026-12-10 (unreleased)
 
-- Add `review_gate.reconcile`: the file-store receipt reader's pure rules for cells, finding ids, diff hunks, reconcile, carry and finding validation, ported from the toolkit with its refusal names kept byte for byte (`docs/reader-name-map.md`). It reads the cell table, finding id, minor-note weight and repeat rule from `receipt_cells`, and takes guard patterns from the caller. Nothing on the merge path calls it: `LedgerRecords` answers and token shapes are unchanged.
+- Add `review_gate.reconcile`: the file-store receipt reader's pure rules for cells, finding ids, diff hunks, reconcile, carry and finding validation, ported from the toolkit with its refusal names kept byte for byte (`docs/reader-name-map.md`). It reads the cell table, finding id, minor-note weight and repeat rule from `receipt_cells`, takes guard patterns from the caller and matches them as the toolkit does. It refuses two receipts the toolkit accepts: a `hardened_carried` entry that is not a harden, and a `repeat_untouched` entry of `nits_carried` that cannot be verified. Nothing on the merge path calls it: `LedgerRecords` answers and token shapes are unchanged.
 
 ## 0.6.0 — 2026-12-09
 
