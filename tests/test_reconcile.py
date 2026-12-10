@@ -640,6 +640,33 @@ def test_an_unverifiable_carried_nit_repeat_is_contradictory():
     contradictions("r", doc, "sol", peers)
 
 
+def test_a_carried_nit_repeat_still_verifies_after_later_carries():
+    doc, peers = carried_repeat_nit()
+    for number, head in ((4, "d" * 40), (5, "e" * 40)):
+        peers = peers + [("sol", doc)]
+        doc = rubric(round=number, reviewed_head=head, reconcile_base=doc["reviewed_head"],
+                     reconcile_diff_sha256="f" * 64, **rc.carry_forward(doc, [], [], {}))
+        assert rc.rubric_harden("r", doc, 0) == []
+        contradictions("r", doc, "sol", peers)
+        # The chain is still traced back to its first raise.
+        broken = [peer for peer in peers if peer[1]["round"] != 2]
+        refused("receipt_contradictory", contradictions, "r", doc, "sol", broken)
+        # LedgerRecords' rule, which does not set carried_nits, answers as it did.
+        starts(receipt_cells.repeat_problem(doc["nits_carried"][0], "nits_carried", doc, "sol", peers,
+                                            guard_patterns=GUARD_PATTERNS),
+               "repeat_untouched unverifiable (round %d of lane sol raised no verified entry" % (number - 1))
+
+
+def test_a_carried_harden_is_not_traced_through_carried_nits():
+    three, peers = carried_repeat_nit()
+    for stored in (*peers[0][1]["findings"], *peers[1][1]["findings"], *three["nits_carried"]):
+        stored["cell"] = "harden"
+    entry = three["nits_carried"][0]
+    four = rubric(hardened=[entry], round=4, reviewed_head="d" * 40, reconcile_base=HEAD)
+    starts(repeat_problem(entry, "hardened_carried", four, "sol", peers + [("sol", three)]),
+           "repeat_untouched unverifiable (round 3 of lane sol raised no verified entry")
+
+
 @pytest.mark.parametrize("breaks,computed", [("avail", "harden"), ("docs", "nit")])
 def test_a_carried_repeat_whose_tags_give_no_block_is_contradictory(breaks, computed):
     entry = finding(cell="nit", breaks=breaks, cell_reason="repeat_untouched", repeats=1, residual_root=ID,

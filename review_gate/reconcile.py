@@ -972,9 +972,10 @@ def lane_receipt_before(doc: dict, lane, peers: list):
 def repeat_problem(entry: dict, name: str, doc: dict, lane, peers: list, *, guard_patterns=None):
     """Why `entry`'s `repeat_untouched` cell is not re-derivable from the store, or None."""
     require_guard_patterns(guard_patterns)
-    # A plain list, as in lane_receipt_before.
+    # A plain list, as in lane_receipt_before. carry_forward takes a carried nit from nits_carried too.
     return _file_store_names(receipt_cells.repeat_problem, entry, name, doc, lane, list(peers),
-                             guard_patterns=guard_patterns, match=guard_match)
+                             guard_patterns=guard_patterns, match=guard_match,
+                             carried_nits=name == "nits_carried")
 
 
 def cell_problem(entry: dict, name: str, doc: dict, lane, peers: list, *, guard_patterns=None):

@@ -193,7 +193,9 @@ def lane_receipt_before(doc: dict, lane, peers):
     return peers.effective_prior(earlier) if isinstance(peers, ReceiptPeers) else None
 
 
-def repeat_problem(entry: dict, name: str, doc: dict, lane, peers, *, guard_patterns=None, match=guard_match):
+def repeat_problem(entry: dict, name: str, doc: dict, lane, peers, *, guard_patterns=None, match=guard_match,
+                   carried_nits=False):
+    """`carried_nits` also traces a root through earlier `nits_carried`; only the file store sets it."""
     record = entry.get("reconcile")
     if not isinstance(record, dict) or record.get("answer") != "same":
         return "repeat_untouched unverifiable (no recorded Reconcile: same answer)"
@@ -209,7 +211,7 @@ def repeat_problem(entry: dict, name: str, doc: dict, lane, peers, *, guard_patt
         )
     if name != "findings":
         root = root_of(entry)
-        for earlier_name in ("findings", "hardened_carried"):
+        for earlier_name in ("findings", "hardened_carried", *(("nits_carried",) if carried_nits else ())):
             for candidate in earlier.get(earlier_name) or []:
                 if (
                     isinstance(candidate, dict) and root is not None
@@ -217,8 +219,8 @@ def repeat_problem(entry: dict, name: str, doc: dict, lane, peers, *, guard_patt
                     and candidate.get("cell_reason") == "repeat_untouched"
                     and candidate.get("cell") == entry.get("cell")
                     and candidate.get("reconcile") == record
-                    and repeat_problem(candidate, earlier_name, earlier, lane, peers,
-                                       guard_patterns=guard_patterns, match=match) is None
+                    and repeat_problem(candidate, earlier_name, earlier, lane, peers, guard_patterns=guard_patterns,
+                                       match=match, carried_nits=carried_nits) is None
                 ):
                     return None
         return "repeat_untouched unverifiable (round %s of lane %s raised no verified entry with root %s)" % (
