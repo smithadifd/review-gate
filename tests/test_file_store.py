@@ -237,6 +237,74 @@ def test_another_json_file_refuses(store):
     assert names(store) == ["receipt_unrecognised"] * 2
 
 
+WAIVER = "divergence/pr-7-waiver.json"
+
+
+@pytest.mark.parametrize("relative", [WAIVER, "divergence/pr-1-waiver.json", "divergence/pr-1090-waiver.json"])
+def test_a_divergence_waiver_is_passed_over_unread(store, relative):
+    put(store, relative, b"{")  # not JSON and not indexed, and then not openable: a read would refuse
+    (store.root / relative).chmod(0)
+    root = str(store.root)
+    assert fs.indexed_receipts(root) == [(str(store.root / RECEIPT), LEGACY)]
+    assert fs.check_gated_store(root, store_check=store.check) == root
+
+
+WAIVER_NEAR_MISSES = {
+    "store-root": "pr-7-waiver.json",
+    "other-directory": "other/pr-7-waiver.json",
+    "deeper-directory": "divergence/old/pr-7-waiver.json",
+    "directory-below-another": "pr-7-sol-r1/divergence/pr-7-waiver.json",
+    "leading-zero": "divergence/pr-07-waiver.json",
+    "zero": "divergence/pr-0-waiver.json",
+    "no-digits": "divergence/pr--waiver.json",
+    "non-ascii-digit": "divergence/pr-\u0667-waiver.json",
+    "non-ascii-later-digit": "divergence/pr-7\u0667-waiver.json",
+    "directory-case": "Divergence/pr-7-waiver.json",
+    "prefix-case": "divergence/PR-7-waiver.json",
+    "suffix-case": "divergence/pr-7-Waiver.json",
+    "text-before-the-directory": "old-divergence/pr-7-waiver.json",
+    "text-before-the-name": "divergence/old-pr-7-waiver.json",
+    "text-after-the-number": "divergence/pr-7x-waiver.json",
+    "text-after-the-name": "divergence/pr-7-waiver-old.json",
+    "second-extension": "divergence/pr-7-waiver.json.json",
+    "trailing-newline": "divergence/pr-7-waiver.json\n",
+    "newline-before-the-extension": "divergence/pr-7-waiver\n.json",
+    "newline-after-the-directory": "divergence\n/pr-7-waiver.json",
+}
+
+
+@pytest.mark.parametrize("miss", sorted(WAIVER_NEAR_MISSES))
+def test_a_near_miss_of_the_waiver_path_refuses(store, miss):
+    put(store, WAIVER_NEAR_MISSES[miss])
+    assert names(store) == ["receipt_unrecognised"] * 2
+
+
+@pytest.mark.parametrize("where", ["outside", "inside", "nowhere"])
+def test_a_symlink_at_the_waiver_path_refuses(store, where):
+    target = (store.root if where == "inside" else store.root.parent) / "kept"
+    if where != "nowhere":
+        target.write_bytes(b"{}")
+    (store.root / "divergence").mkdir()
+    (store.root / WAIVER).symlink_to(target)
+    assert names(store) == ["receipt_symlink"] * 2
+
+
+def test_a_symlinked_waiver_directory_refuses(store):
+    elsewhere = store.root.parent / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "pr-7-waiver.json").write_bytes(b"{}")
+    (store.root / "divergence").symlink_to(elsewhere, target_is_directory=True)
+    assert names(store) == ["receipt_symlink"] * 2
+
+
+def test_a_waiver_that_resolves_outside_the_base_given_refuses(store):
+    put(store, WAIVER)
+    (store.root / RECEIPT).unlink()  # so the waiver is the only file that can resolve outside
+    alias = store.root.parent / "alias"
+    alias.symlink_to(store.root, target_is_directory=True)
+    assert refused(fs.indexed_receipts, str(alias)).name == "receipt_symlink"
+
+
 def test_a_file_that_is_not_json_by_name_is_not_read(store):
     put(store, "pr-7-sol-r1/output.txt", b"not a receipt")
     assert len(fs.indexed_receipts(str(store.root))) == 1

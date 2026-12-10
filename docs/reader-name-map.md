@@ -52,7 +52,7 @@ path reads no index and no receipt file.
 | `receipt_index_symlink`, `receipt_index_missing`, `receipt_index_unreadable`, `receipt_index_unparseable` | `review-run.index` is a symlink, absent, not a readable file, or has a line outside its seven fields | the same name | not offered |
 | `receipt_hardlinked` | the index or a receipt has a second link | `receipt_hardlinked` | not offered; its database files refuse `db_hardlinked` |
 | `receipt_symlink` | a symlinked directory or `*.json`, or one that resolves outside the store | `receipt_symlink` | not offered |
-| `receipt_unrecognised` | a `*.json` that is not `review-run.json` | `receipt_unrecognised` | not offered |
+| `receipt_unrecognised` | a `*.json` that is neither `review-run.json` nor a divergence waiver at its path, or that waiver path with a newline after it | `receipt_unrecognised` | not offered |
 | `receipt_not_indexed` | no index line names these bytes at this path | `receipt_not_indexed` | not offered |
 | `receipt_unparseable` | a receipt is not a readable regular file or not JSON | `receipt_unparseable` | not offered |
 
@@ -71,7 +71,7 @@ the ledger-records path uses.
 | a `nits_carried` entry stored `nit` whose tags give a block, with no `cell_reason` or one such as `unprobed`, `guard-file` or an unknown word (the toolkit accepts it) | `receipt_contradictory` | accepted |
 | model document faults | not ported yet; their names come with the model policy | not offered |
 | a directory inside the store cannot be listed | `receipt_unreadable` | `receipt_store_unreadable`, from the store check in `review_gate/store.py` |
-| a divergence waiver file in the store (the toolkit skips it) | `receipt_unrecognised`: the toolkit's pattern for the file is not ported, an open difference | not offered |
+| a divergence waiver file in the store (the toolkit skips it) | skipped unread at `divergence/pr-<n>-waiver.json` only (`<n>`: ASCII digits, no leading zero), the writer's name for it; whether the toolkit's pattern accepts the same set is unverified | not offered |
 
 ## Names for later port steps
 

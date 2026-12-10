@@ -8,14 +8,16 @@ on the merge path calls it, so ``LedgerRecords`` answers are what they were.
 A receipt is the JSON its indexed bytes hold. It needs no ``tier`` and does
 not go through ``receipt_document.project_document``.
 
-Not ported: the toolkit skips a divergence waiver file found in a store. Here
-such a file is refused ``receipt_unrecognised`` like any other ``*.json``.
+A divergence waiver at ``divergence/pr-<n>-waiver.json`` in the store is passed
+over unread. That is the name its writer gives it; whether the toolkit's reader
+accepts the same set of names is unverified.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import re
 
 from .receipt_document import DIGEST
 from .refusal import Refusal, refuse
@@ -24,6 +26,8 @@ from .store import check_store as _check_folder
 
 INDEX = "review-run.index"
 RECEIPT = "review-run.json"
+# A whole store-relative path, so it is only ever used with ``fullmatch``.
+DIVERGENCE_WAIVER = re.compile(r"divergence/pr-[1-9][0-9]*-waiver\.json")
 
 
 def _named(call):
@@ -111,6 +115,7 @@ def indexed_receipts(base: str) -> list:
 
     A symlinked directory or ``*.json``, or a path that resolves outside the
     store, is refused by name: skipping it would let a blocking receipt hide.
+    A divergence waiver is not a receipt: it is neither read nor returned.
     """
     index = read_index(base)
     found = []
@@ -126,17 +131,21 @@ def indexed_receipts(base: str) -> list:
             if os.path.islink(path):
                 refuse("receipt_symlink", path)
         for name in sorted(files):
-            if not name.endswith(".json"):
-                continue
             path = os.path.join(root, name)
+            relative = os.path.relpath(path, base).replace(os.sep, "/")
+            # The waiver's path with a newline after it does not end in ".json"; it is refused, not ignored.
+            if not name.endswith(".json") and not DIVERGENCE_WAIVER.fullmatch(relative.rstrip("\n")):
+                continue
             real = os.path.realpath(path)
             if os.path.islink(path) or os.path.commonpath([base, real]) != base:
                 refuse("receipt_symlink", path)
+            # After the symlink check: a link at the waiver's path still refuses.
+            if DIVERGENCE_WAIVER.fullmatch(relative):
+                continue
             if name != RECEIPT:
                 refuse("receipt_unrecognised", f"{path} (only review-run.json written by scripts/review run counts)")
             data = _read_bytes(path, "receipt_unparseable", single_link=True)
             digest = hashlib.sha256(data).hexdigest()
-            relative = os.path.relpath(path, base).replace(os.sep, "/")
             if (digest, relative) not in index:
                 refuse(
                     "receipt_not_indexed",
