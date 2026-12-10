@@ -238,7 +238,11 @@ retains the document harden ids for the pre-merge recheck. Round-cap accounting 
 all heads and honours `counts_toward_cap`; counted rounds past three need a standing grant or a
 current cite, without applying the deciding-only digest and empty-request checks.
 Group settlements and reparses refuse `receipt_settlement_group_unsupported` and
-`receipt_reparse_unsupported`. Synthetic payload verdicts/flags and settled cells remain
+`receipt_reparse_unsupported`, in the deciding slot or any earlier slot on its `prior_receipt`
+chain. Other invalid evidence in an earlier slot refuses by its own name; a missing, mismatched
+or round-skipping link refuses `receipt_prior_mismatch`. The record stays on the chain: later
+rounds on it refuse, and a new round 1 refuses `receipt_round_restart`. The way out is a new
+pull request. Synthetic payload verdicts/flags and settled cells remain
 `receipt_settlement_unsupported`. Invalid settlement/adjudication evidence retains its named
 refusal; projection disagreement is `receipt_document_inconsistent`. Stage 10 reads again:
 a new valid sibling changes the identity token and refuses `records_moved_before_merge`,
