@@ -16,9 +16,11 @@ from test_file_store import snapshot
 
 GUARDS = ("guarded/**",)
 OPENAI, ANTHROPIC = "openai/gpt-test", "anthropic/claude-test"
+# The review lane and launch kind of each model's family.
+WORDS = {OPENAI: ("sol", "lane-launch"), ANTHROPIC: ("claude-empirical", "claude-p")}
 HEAD1, HEAD2 = "1" * 40, "2" * 40
 INDEX = "review-run.index"
-ONE, TWO = "pr-7-lane-a-r1", "pr-7-lane-a-r2"
+ONE, TWO = "pr-7-sol-r1", "pr-7-sol-r2"
 ADJUDICATED, SETTLED, REPARSED = TWO + "-adjudicated", TWO + "-settled", TWO + "-reparsed"
 FIRST, SECOND, OPEN = b"first turn\n", b"second turn\n", b"open turn\n"
 
@@ -41,7 +43,7 @@ def ident(found) -> str:
 def document(round_number=2, head=HEAD2, findings=(), blocks=(), hardened=(), **extra) -> dict:
     cells = {name: sum(each["cell"] == name for each in findings) for name in ("block", "harden", "nit")}
     cells["block"] += len(blocks)
-    doc = {"lane": "lane-a", "served_model": OPENAI, "requested_model": OPENAI, "pr_repo": "example/repo", "pr": 7,
+    doc = {"lane": "sol", "served_model": OPENAI, "requested_model": OPENAI, "pr_repo": "example/repo", "pr": 7,
            "reviewed_head": head, "round": round_number, "tier": "code", "counts_toward_cap": True,
            "changed_files_sha256": "c" * 64, "base": HEAD1, "verdict": "approved", "open_bugs": cells["block"],
            "severity_rubric": "v2", "findings": list(findings), "blocks_carried": list(blocks),
@@ -70,7 +72,7 @@ def digest(doc) -> str:
 
 
 def line(data, relative) -> str:
-    return "\t".join([hashlib.sha256(data).hexdigest(), relative, HEAD2, "lane-a", "2", "7", ""]) + "\n"
+    return "\t".join([hashlib.sha256(data).hexdigest(), relative, HEAD2, "sol", "2", "7", ""]) + "\n"
 
 
 def put(store, name, doc) -> str:
@@ -88,7 +90,8 @@ def archive(found, suffix=".raw", directory=SETTLED) -> str:
 
 
 def turn(model, output, path) -> dict:
-    return {"lane": "any-lane", "launch_kind": "any-kind", "served_model": model, "command": "pytest tests/test_p.py",
+    lane, kind = WORDS[model]
+    return {"lane": lane, "launch_kind": kind, "served_model": model, "command": "pytest tests/test_p.py",
             "red": 1, "green": 0, "output_sha256": hashlib.sha256(output).hexdigest(), "output_path": path}
 
 
@@ -108,7 +111,7 @@ def record(found, kind="lane-probe", models=(OPENAI, ANTHROPIC)) -> dict:
 
 
 def open_record() -> dict:
-    return {"prior": ident(B), "root": ident(B), "answer": "open", "lane": "any-lane", "launch_kind": "any-kind",
+    return {"prior": ident(B), "root": ident(B), "answer": "open", "lane": "sol", "launch_kind": "lane-launch",
             "served_model": OPENAI, "why": "the test passes without the fix",
             "output_sha256": hashlib.sha256(OPEN).hexdigest(), "output_path": archive(B)}
 
@@ -227,11 +230,11 @@ def test_a_settlement_of_an_adjudication_stands_for_both(store):
 
 def test_a_finding_raised_in_an_earlier_round_of_the_row_settles(store):
     settled(store)
-    put(store, "pr-7-lane-a-r3", document(3, "3" * 40, blocks=[B], hardened=[H]))
+    put(store, "pr-7-sol-r3", document(3, "3" * 40, blocks=[B], hardened=[H]))
     assert len(read(store)[1]) == 1
 
 
-@pytest.mark.parametrize("name", ["pr-7-lane-b-r1", "pr-7-lane-a-r3"], ids=["another-row", "a-later-round"])
+@pytest.mark.parametrize("name", ["pr-7-other-r1", "pr-7-sol-r3"], ids=["another-row", "a-later-round"])
 def test_a_finding_raised_outside_the_earlier_rounds_of_the_row_does_not_settle(store, name):
     put(store, name, first())
     put(store, TWO, second())
@@ -245,6 +248,16 @@ def test_a_finding_raised_outside_the_earlier_rounds_of_the_row_does_not_settle(
 
 def test_a_block_settled_on_the_other_family_refuses(store):
     settled(store, moved=record(A, models=(ANTHROPIC, OPENAI)))
+    refuses(store, "receipt_settlement_invalid", "lane_probe")
+
+
+def test_a_block_settled_on_another_family_than_the_one_served_refuses(store):
+    """The first turn is of the lane's family here; only the served model's family is against it."""
+    sibling = settlement_of(second(served_model=ANTHROPIC))
+    del sibling["settle_open"]
+    rounds(store, second(served_model=ANTHROPIC))
+    put(store, SETTLED, sibling)
+    write_archives(store)
     refuses(store, "receipt_settlement_invalid", "lane_probe")
 
 
@@ -608,3 +621,259 @@ def test_reading_the_siblings_leaves_the_store_as_it_was(store):
     before = snapshot(store.root)
     refuses(store, "receipt_settlement_invalid")
     assert snapshot(store.root) == before
+
+
+# ---- the lane words ----
+
+
+def probe_run(found) -> dict:
+    run = {"exit": 1, "output_sha256": "3" * 64}
+    return {"kind": "probe-run", "prior": ident(found), "root": ident(found), "raised_head": HEAD1,
+            "touched_hunks": [[[found["line"], 1], [found["line"], 2]]],
+            "probe": {"selector": "test:tests/test_p.py::test_p", "method": "reverse-apply",
+                      "unfixed_tree": "d" * 40, "head_tree": "e" * 40, "red": run,
+                      "green": {"exit": 0, "output_sha256": "4" * 64}}}
+
+
+def put_settlement(store, sibling, two, one=None, names=(ONE, TWO, SETTLED)) -> str:
+    """Round 1, round 2 and the settlement given, with A's and B's archives."""
+    put(store, names[0], one or first())
+    put(store, names[1], two)
+    path = put(store, names[2], sibling)
+    for found, suffix, data in ((A, ".raw", FIRST), (A, ".second.raw", SECOND), (B, ".raw", OPEN)):
+        (store.root / archive(found, suffix, names[2])).write_bytes(data)
+    return path
+
+
+TURNS = {"first": ("lane_probe", "lane_probe"), "second": ("lane_probe", "lane_probe.second"),
+         "open": ("open", "settle_open")}
+
+
+def with_turn(store, which, **changes) -> None:
+    moved, opened = record(A), open_record()
+    {"first": moved["lane_probe"], "second": moved["lane_probe"]["second"], "open": opened}[which].update(changes)
+    settled(store, moved=moved, settle_open=[opened])
+
+
+@pytest.mark.parametrize("which", sorted(TURNS))
+@pytest.mark.parametrize("lane", ["codex", "SOL", "sol ", "arbitrary"])
+def test_a_turn_on_a_lane_that_is_no_review_lane_refuses(store, which, lane):
+    with_turn(store, which, lane=lane, launch_kind="lane-launch")
+    why, field = TURNS[which]
+    refuses(store, "receipt_settlement_invalid", "%s (%s.lane=%r is not a review lane)" % (why, field, lane))
+
+
+@pytest.mark.parametrize("which, kind", [
+    ("first", "claude-p"), ("first", "Lane-Launch"), ("first", "lane-launch "),
+    ("second", "lane-launch"), ("open", "claude-p"),
+])
+def test_a_turn_with_a_launch_kind_not_its_lane_s_refuses(store, which, kind):
+    with_turn(store, which, launch_kind=kind)
+    why, field = TURNS[which]
+    refuses(store, "receipt_settlement_invalid", "%s (%s.launch_kind=%r is not lane " % (why, field, kind))
+
+
+@pytest.mark.parametrize("which, lane, kind", [
+    ("first", "claude-empirical", "claude-p"), ("second", "sol", "lane-launch"),
+    ("open", "claude-empirical", "claude-p"),
+])
+def test_a_turn_served_by_another_family_than_its_lane_s_refuses(store, which, lane, kind):
+    """The served model stays as it was, so only the lane's family is against it."""
+    with_turn(store, which, lane=lane, launch_kind=kind)
+    why, field = TURNS[which]
+    refuses(store, "receipt_settlement_invalid", "%s (%s.served_model=" % (why, field))
+
+
+def named(lane, served=OPENAI) -> tuple:
+    """Both rounds of a row, naming this lane and served model."""
+    return first(lane=lane, served_model=served), second(lane=lane, served_model=served)
+
+
+@pytest.mark.parametrize("lane, served, models", [
+    ("sol", ANTHROPIC, (ANTHROPIC, OPENAI)), ("lane-a", OPENAI, (OPENAI, ANTHROPIC)),
+    ("claude-empirical", OPENAI, (OPENAI, ANTHROPIC)),
+], ids=["sol-served-claude", "an-unknown-lane", "claude-served-gpt"])
+def test_a_block_settled_off_the_family_of_its_receipt_s_lane_refuses(store, lane, served, models):
+    one, two = named(lane, served)
+    sibling = settlement_of(two, moved=record(A, models=models))
+    del sibling["settle_open"]
+    put_settlement(store, sibling, two, one)
+    refuses(store, "receipt_settlement_invalid", "lane_probe (a block settles only on the family of its receipt's lane")
+
+
+def answered(store, lane, served, answer, by) -> None:
+    """A block moved by a probe run, and one left open with this answer by this model."""
+    one, two = named(lane, served)
+    opened = dict(open_record(), answer=answer, served_model=by, lane=WORDS[by][0], launch_kind=WORDS[by][1])
+    put_settlement(store, settlement_of(two, moved=probe_run(A), settle_open=[opened]), two, one)
+
+
+@pytest.mark.parametrize("lane, served, answer, by", [
+    ("sol", ANTHROPIC, "open", ANTHROPIC), ("sol", ANTHROPIC, "disagree", OPENAI), ("lane-a", OPENAI, "open", OPENAI),
+], ids=["open-by-the-served-family", "disagree-by-the-lane-s-family", "open-on-an-unknown-lane"])
+def test_an_answer_on_a_block_that_does_not_pair_with_its_receipt_s_lane_refuses(store, lane, served, answer, by):
+    answered(store, lane, served, answer, by)
+    refuses(store, "receipt_settlement_invalid", "open (settle_open.answer=%r on a block does not pair" % answer)
+
+
+@pytest.mark.parametrize("lane, answer, by", [
+    ("sol", "open", OPENAI), ("sol", "disagree", ANTHROPIC), ("lane-a", "disagree", ANTHROPIC),
+], ids=["open", "disagree", "disagree-on-an-unknown-lane"])
+def test_an_answer_that_pairs_with_the_lane_is_read(store, lane, answer, by):
+    answered(store, lane, OPENAI, answer, by)
+    assert len(read(store)[1]) == 1
+
+
+@pytest.mark.parametrize("turn_of_the_harden", ["moved", "open"])
+def test_a_harden_is_not_held_to_the_family_of_its_receipt_s_lane(store, turn_of_the_harden):
+    one, two = named("lane-a")
+    sibling = settlement_of(two, fixed_by_delta=[], blocks_carried=[A, B], open_bugs=2,
+                            cells={"block": 2, "harden": 0, "nit": 0})
+    if turn_of_the_harden == "moved":
+        sibling["resolved_carried"] = [dict(H, settle=record(H))]
+        del sibling["settle_open"]
+        data = FIRST
+    else:
+        sibling["settle_open"] = [dict(open_record(), prior=ident(H), root=ident(H), output_path=archive(H))]
+        data = OPEN
+    put(store, ONE, one)
+    put(store, TWO, two)
+    put(store, SETTLED, sibling)
+    (store.root / archive(H)).write_bytes(data)
+    assert len(read(store)[1]) == 1
+
+
+# ---- the fallback lane ----
+
+
+def fallback_rounds(**extra) -> tuple:
+    return first(), second(lane="codex", **extra)
+
+
+@pytest.mark.parametrize("form", ["lane-probe", "probe-run"])
+def test_a_sol_row_whose_round_2_ran_on_the_fallback_lane_settles(store, form):
+    one, two = fallback_rounds()
+    sibling = put_settlement(store, settlement_of(two, moved=record(A) if form == "lane-probe" else probe_run(A)),
+                             two, one)
+    replaced, settlements_, _ = read(store)
+    assert (replaced, settlements_) == ({str(store.root / TWO / "review-run.json")}, {sibling})
+
+
+def not_raised(store, sibling, two, one=None, **where) -> None:
+    put_settlement(store, sibling, two, one, **where)
+    refuses(store, "receipt_settlement_invalid", "raised")
+
+
+def test_a_fallback_round_settles_nothing_another_lane_raised(store):
+    two = second(lane="codex")
+    not_raised(store, settlement_of(two), two, first(lane="claude-empirical"))
+
+
+def test_a_fallback_round_outside_a_sol_row_does_not_settle(store):
+    names = ("pr-7-claude-empirical-r1", "pr-7-claude-empirical-r2", "pr-7-claude-empirical-r2-settled")
+    two = second(lane="codex")
+    not_raised(store, settlement_of(two, names[1], moved=probe_run(A)), two, names=names)
+
+
+def test_a_fallback_round_with_no_round_number_in_its_directory_does_not_settle(store):
+    names = (ONE, "pr-7-sol", "pr-7-sol-settled")
+    two = second(lane="codex")
+    not_raised(store, settlement_of(two, names[1], moved=probe_run(A)), two, names=names)
+
+
+@pytest.mark.parametrize("number", [3, 2.0])
+def test_a_fallback_round_other_than_round_2_does_not_settle(store, number):
+    two = second(lane="codex", round=number)
+    not_raised(store, settlement_of(two), two)
+
+
+def test_a_fallback_round_served_by_another_family_does_not_settle(store):
+    two = second(lane="codex", served_model=ANTHROPIC)
+    sibling = settlement_of(two, moved=probe_run(A))
+    del sibling["settle_open"]
+    not_raised(store, sibling, two)
+
+
+def test_a_fallback_settlement_that_resolves_a_harden_does_not_settle(store):
+    two = second(lane="codex")
+    sibling = settlement_of(two, resolved_carried=[dict(H, settle=record(H))])
+    put(store, ONE, first())
+    put(store, TWO, two)
+    put(store, SETTLED, sibling)
+    write_archives(store)
+    (store.root / archive(H)).write_bytes(FIRST)
+    refuses(store, "receipt_settlement_invalid", "raised")
+
+
+def test_a_fallback_settlement_by_a_quote_does_not_settle(store):
+    quoted = entry(evidence="quoted")
+    two = document(blocks=[quoted], lane="codex")
+    sibling = settlement_of(two, fixed_by_delta=[dict(quoted, settle=record(quoted, "quote"))],
+                            blocks_carried=[], open_bugs=0, cells={"block": 0, "harden": 0, "nit": 0})
+    del sibling["settle_open"]
+    put(store, ONE, document(1, HEAD1, [quoted]))
+    put(store, TWO, two)
+    put(store, SETTLED, sibling)
+    refuses(store, "receipt_settlement_invalid", "raised")
+
+
+def test_a_settlement_of_an_adjudicated_fallback_round_does_not_settle(store):
+    two = second(lane="codex", verdict="unparseable", open_bugs=None)
+    approved = adjudication_of(two)
+    put(store, ONE, first())
+    put(store, TWO, two)
+    put(store, ADJUDICATED, approved)
+    put(store, SETTLED, settlement_of(approved, ADJUDICATED))
+    write_archives(store)
+    refuses(store, "receipt_settlement_invalid", "raised")
+
+
+def test_a_sol_round_settles_nothing_a_fallback_round_raised(store):
+    two = second()
+    not_raised(store, settlement_of(two), two, first(lane="codex"))
+
+
+@pytest.mark.parametrize("changes", [
+    {"fixed_by_delta": None}, {"fixed_by_delta": ["x"]}, {"fixed_by_delta": [dict(A, settle="x")]},
+], ids=["not-a-list", "not-an-object", "no-record"])
+def test_a_malformed_fallback_settlement_refuses_as_any_other_does(store, changes):
+    two = second(lane="codex")
+    put_settlement(store, settlement_of(two, **changes), two)
+    refuses(store, "receipt_settlement_invalid", "partition")
+
+
+def test_a_fallback_settlement_of_a_receipt_that_is_no_object_refuses_by_name(store):
+    two = second(lane="codex")
+    sibling = settlement_of(two)
+    sibling["settled_from"]["sha256"] = digest([])
+    put_settlement(store, sibling, [])
+    refuses(store, "receipt_settlement_invalid", "document")
+
+
+# ---- a moved path that normalizes to nothing ----
+
+
+def moved_nothing(store, path) -> None:
+    """A guard-file block on ``path``, raised in round 1 and moved by a settlement."""
+    found = dict(entry(path=path), breaks="evidence", cell_reason="guard-file")
+    two = document(blocks=[found, B], hardened=[H])
+    put(store, ONE, document(1, HEAD1, [found, B, H]))
+    put(store, TWO, two)
+    put(store, SETTLED, settlement_of(two, fixed_by_delta=[dict(found, settle=record(found))]))
+    for each, suffix, data in ((found, ".raw", FIRST), (found, ".second.raw", SECOND), (B, ".raw", OPEN)):
+        (store.root / archive(each, suffix)).write_bytes(data)
+
+
+@pytest.mark.parametrize("pattern", ["", "."], ids=["a-guard-file-only-as-empty", "a-guard-file-only-as-dot"])
+@pytest.mark.parametrize("path", ["a/..", "./"])
+def test_a_moved_path_that_normalizes_to_nothing_refuses_when_one_reading_disagrees(store, path, pattern):
+    moved_nothing(store, path)
+    found = refused(read, store, guards=(pattern,))
+    said = "cell=block cell_reason=guard-file, its tags give cell=harden cell_reason=None"
+    assert (found.name, found.detail.endswith(said)) == ("receipt_contradictory", True), found.line()
+
+
+@pytest.mark.parametrize("path", ["a/..", "./"])
+def test_a_moved_path_that_normalizes_to_nothing_reads_when_both_readings_agree(store, path):
+    moved_nothing(store, path)
+    assert len(read(store, guards=("", "."))[1]) == 1

@@ -12,9 +12,12 @@ store: nothing falls back to its source or to an earlier round. Reparses and
 group settlements are retired and refuse by name. It writes nothing, and
 nothing on the merge path calls it.
 
-Families come from ``served_model``, as in ``settlement``: a record's ``lane``
-and ``launch_kind`` are not checked, and the toolkit does check them
-(``docs/reader-name-map.md``).
+Families come from ``served_model``, as in ``settlement``, and here the lane
+words count too. Each lane turn a settlement records names a review lane, that
+lane's launch kind and a model of its family, and a block is also held to the
+family of the lane its receipt names. A Sol row's round 2 that ran on the
+fallback lane can be settled in one shape (``_on_fallback``). The words are
+spelled below and nowhere else in the package (``docs/reader-name-map.md``).
 """
 from __future__ import annotations
 
@@ -24,7 +27,7 @@ import re
 from types import SimpleNamespace
 from typing import NamedTuple
 
-from . import reconcile, settlement
+from . import ledger_records, reconcile, settlement
 from .receipt_cells import _normalized_pattern, require_guard_patterns
 from .refusal import Refusal, refuse
 from .store import _read_bytes
@@ -37,6 +40,15 @@ INVALID = {
     SETTLED: settlement.SETTLEMENT,
     REPARSED: "receipt_reparse_invalid",
 }
+# The lane words this reader knows.
+SOL_LANE, CLAUDE_LANE, FALLBACK_LANE = "sol", "claude-empirical", "codex"
+# The review lanes a settle record may name, each with its launch kind.
+REVIEW_LANE_KINDS = {SOL_LANE: "lane-launch", CLAUDE_LANE: "claude-p"}
+# Every lane word with the model family it runs, in ``ledger_records.family``'s words.
+LANE_FAMILIES = {SOL_LANE: "openai", CLAUDE_LANE: "anthropic", FALLBACK_LANE: "openai"}
+# The review lane whose rows the fallback lane stands in for, and how a block may be settled there.
+FALLBACK_FOR = SOL_LANE
+FALLBACK_FORMS = ("probe-run", "lane-probe")
 # `<row>-r<N>`: the receipt directories of one row differ only in the round.
 ROW = re.compile(r"(.+)-r([1-9][0-9]*)", re.DOTALL)
 
@@ -135,8 +147,36 @@ def _check_settlement_link(base: str, slot: dict):
     return slot.get(ADJUDICATED, slot[None])
 
 
-def _earlier(base: str, receipts: list) -> list:
-    """The documents of the same row's earlier rounds, where a settled finding was raised."""
+def _on_fallback(base: str, slot: dict) -> bool:
+    """Whether this slot is the one fallback-lane settlement the reader takes.
+
+    A Sol row's round 2 ran on the fallback lane, and its settled sibling, with
+    no adjudication between, moves carried blocks and no harden, each by a probe
+    run or by a lane's turns. Every other shape is read with its lanes as written.
+    """
+    row = ROW.fullmatch(base)
+    # A slot with two members and no adjudication has a settled one: a reparse has refused by now.
+    if row is None or not row[1].endswith("-" + FALLBACK_FOR) or ADJUDICATED in slot:
+        return False
+    doc, source = slot[SETTLED].doc, slot[None].doc
+    moved = doc.get("fixed_by_delta")
+    return (
+        doc.get("lane") == FALLBACK_LANE
+        and type(doc.get("round")) is int and doc["round"] == 2
+        and ledger_records.family(doc.get("served_model")) == LANE_FAMILIES[FALLBACK_LANE]
+        and isinstance(source, dict) and doc.get("resolved_carried") == source.get("resolved_carried")
+        and isinstance(moved, list)
+        and all(isinstance(entry, dict) and isinstance(entry.get("settle"), dict)
+                and entry["settle"].get("kind") in FALLBACK_FORMS for entry in moved)
+    )
+
+
+def _earlier(base: str, receipts: list, fallback: bool) -> list:
+    """The documents of the same row's earlier rounds, where a settled finding was raised.
+
+    With ``fallback``, a round of the lane the fallback stands in for is read as
+    a round of the fallback lane.
+    """
     row = ROW.fullmatch(base)
     if row is None:
         return []
@@ -144,7 +184,10 @@ def _earlier(base: str, receipts: list) -> list:
     for receipt in receipts:
         other = ROW.fullmatch(place(receipt.relative)[0])
         if other and other[1] == row[1] and int(other[2]) < int(row[2]) and isinstance(receipt.doc, dict):
-            found.append(receipt.doc)
+            doc = receipt.doc
+            if fallback and doc.get("lane") == FALLBACK_FOR:
+                doc = {**doc, "lane": FALLBACK_LANE}
+            found.append(doc)
     return found
 
 
@@ -177,6 +220,43 @@ def _outputs(doc: dict, source: dict):
             yield "lane_probe", "lane_probe.second", settle["prior"], ".second.raw", turn["second"]
     for record in doc.get("settle_open", []):
         yield "open", "settle_open", record["prior"], ".raw", record
+
+
+def _check_lanes(sibling, source) -> None:
+    """The words a settled sibling's lane turns name, and who answers for a block.
+
+    Each turn names a review lane, that lane's launch kind and a served model of
+    its family. A block's first turn and its open answer are also of the family
+    of the lane its receipt names, and a disagreement is not; an unknown lane has
+    no family. A harden, a quote and a probe run are not held to the lane. Call it
+    after ``_check_grammar``, which fixes the records' shapes.
+    """
+    doc = sibling.doc
+
+    def invalid(why: str, detail: str) -> None:
+        _invalid(SETTLED, sibling, "%s (%s)" % (why, detail))
+
+    for why, field, _, _, record in _outputs(doc, source.doc):
+        lane, kind, model = record["lane"], record["launch_kind"], record["served_model"]
+        if lane not in REVIEW_LANE_KINDS:
+            invalid(why, "%s.lane=%r is not a review lane" % (field, lane))
+        if kind != REVIEW_LANE_KINDS[lane]:
+            invalid(why, "%s.launch_kind=%r is not lane %s's" % (field, kind, lane))
+        if ledger_records.family(model) != LANE_FAMILIES[lane]:
+            invalid(why, "%s.served_model=%r is not of lane %s's family" % (field, model, lane))
+    named = doc.get("lane")
+    raising = LANE_FAMILIES.get(named)
+    for entry in doc.get("fixed_by_delta", []):
+        settle = entry["settle"]
+        if (settle["kind"] == "lane-probe"
+                and ledger_records.family(settle["lane_probe"]["served_model"]) != raising):
+            invalid("lane_probe", "a block settles only on the family of its receipt's lane %r" % (named,))
+    blocks = {settlement._id(entry) for entry in doc.get("blocks_carried", [])}
+    for record in doc.get("settle_open", []):
+        same = ledger_records.family(record["served_model"]) == raising
+        if record["prior"] in blocks and same != (record["answer"] == "open"):
+            invalid("open", "settle_open.answer=%r on a block does not pair with its receipt's lane %r"
+                    % (record["answer"], named))
 
 
 def _replay_outputs(real: str, sibling, source) -> None:
@@ -233,12 +313,13 @@ def verify(real: str, receipts: list, *, guard_patterns=None) -> Verified:
         source = _check_settlement_link(base, slot) if SETTLED in slot else None
         if len(chain) < 2:
             continue
-        _check_grammar(chain, _earlier(base, receipts))
+        _check_grammar(chain, _earlier(base, receipts, _on_fallback(base, slot)))
         if ADJUDICATED in slot:
             adjudications[slot[None].path] = slot[ADJUDICATED].path
         if SETTLED in slot:
             sibling = slot[SETTLED]
             settlement.check_exact(sibling.doc, source.doc, SimpleNamespace(id=sibling.path))
+            _check_lanes(sibling, source)
             _replay_outputs(real, sibling, source)
             reconcile.refuse_moved_contradictions(
                 sibling.path, sibling.doc, sibling.doc.get("lane"), peers, guard_patterns=patterns,

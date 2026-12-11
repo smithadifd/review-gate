@@ -37,6 +37,15 @@ The ported functions that read guard patterns take them from the caller and
 refuse `guard_set_missing` or `guard_set_malformed`, as the ledger-records path
 does. The toolkit reads its own table, so it has no name for either.
 
+A path that normalizes to nothing (`.`, `./`, `a/..`) is read as empty by the
+file store's matcher and as `.` by the ledger-records matcher. The file store
+takes both readings (`reconcile.EMPTY_PATH_READINGS`): a stored cell, a repeat
+and an excuse for guard-list drift must each hold under both, and a carried nit
+is re-derived when either gives it a block. This can only refuse more. The
+ledger-records path reads such a path as `.` alone, as before. One thing takes
+the empty reading alone: `carry_guard_file_drift`, which projects the next
+round's input and accepts nothing.
+
 ## Names raised by `review_gate/file_store.py`
 
 The store folder checks, the index and the receipt files. The ledger-records
@@ -70,7 +79,7 @@ earlier round.
 | Toolkit name | Fault | File store | Ledger records |
 |---|---|---|---|
 | `receipt_adjudication_invalid` | an adjudication marker or directory without the other, no receipt beside it, another receipt or other bytes named, or the sibling rules in `review_gate/settlement.py` | the same name | the same name, or `receipt_sibling_chain_invalid` |
-| `receipt_settlement_invalid` | the same faults of a settled sibling, a changed path field, or an archived output that is absent, not the store's own regular file, at another path or with another digest | the same name | the same name, or `receipt_sibling_chain_invalid`; no output is replayed |
+| `receipt_settlement_invalid` | the same faults of a settled sibling, a changed path field, a lane turn or a block's answer that breaks the lane words below, or an archived output that is absent, not the store's own regular file, at another path or with another digest | the same name | the same name, or `receipt_sibling_chain_invalid`; no output is replayed and no lane word is checked |
 | `receipt_reparse_invalid` | a `-reparsed` directory whose document has no `reparsed_from` | the same name | not offered |
 | none | a document with `reparsed_from`, any value | `receipt_reparse_unsupported` | `receipt_reparse_unsupported` |
 | none | an entry whose `settle` object has `group` or kind `group-member` | `receipt_settlement_group_unsupported` | `receipt_settlement_group_unsupported` |
@@ -84,6 +93,36 @@ earlier round.
 One absent receipt is passed over: a sibling that a rerun retired, which is one
 whose receipt's present bytes were indexed after the sibling was.
 
+## Lane words
+
+Spelled in `review_gate/file_siblings.py` and nowhere else in the package, as the
+toolkit's tests give them:
+
+| Name | Holds |
+|---|---|
+| `REVIEW_LANE_KINDS` | the review lanes and their launch kinds: `sol` with `lane-launch`, `claude-empirical` with `claude-p` |
+| `FALLBACK_LANE` | `codex` |
+| `FALLBACK_FOR` | `sol`, the review lane whose rows the fallback stands in for |
+| `LANE_FAMILIES` | all three lanes with their families, in `ledger_records.family`'s words |
+
+A settled sibling refuses `receipt_settlement_invalid` unless:
+
+- each lane turn it records (a lane probe, its second turn, a `settle_open`
+  record) names a review lane, that lane's launch kind and a served model of that
+  lane's family. The fallback word is no review lane.
+- a block's first turn and a block's `open` answer are of the family of the lane
+  the receipt names, and a `disagree` answer is not. A lane outside
+  `LANE_FAMILIES` has no family. This is asked on top of the served model's
+  family. Hardens, quotes and probe runs are not held to the lane.
+
+One fallback settlement is taken: a Sol row (`<row>-sol-r<N>`) whose round 2 ran
+on the fallback lane, with an OpenAI-family served model, may settle blocks that
+a `sol` round raised, by a probe run or a lane probe, with no harden resolved and
+no adjudication between.
+
+The ledger-records path checks none of this: there a record's `lane` and
+`launch_kind` carry no authority, as before.
+
 ## Where `settlement` and the toolkit differ
 
 The file store reads siblings through `review_gate/settlement.py`, so two of its
@@ -91,14 +130,16 @@ differences from the toolkit apply here. What each admits and refuses was seen b
 running both readers on synthetic stores; parity beyond those is unverified.
 
 **Family derivation.** `settlement` takes a family from `served_model`; the
-toolkit takes it from the lane name.
+toolkit takes it from the lane name. The file store asks both, so on the
+synthetic stores it accepted no settlement the toolkit refused. Refused here and
+accepted by the toolkit:
 
-- Accepted here and refused by the toolkit: a lane-probe or `settle_open` record
-  whose `lane` is not one of its review lanes, or whose `launch_kind` is not that
-  lane's. This is an open gap, not an intended change: this package names no
-  review lane.
-- Refused here and accepted by the toolkit: a finding raised by a document that
-  names another `lane` in the same row, as a fallback lane's round does.
+- A finding raised by a document that names another `lane` in the same row,
+  outside the one fallback settlement above. That includes a fallback round after
+  round 2, one that resolves a harden, settles by a quote or was adjudicated, and
+  a `sol` round settling what a fallback round raised.
+- A block whose served model's family is not the family of the lane the receipt
+  names, where the turns or the answer follow the lane.
 
 **Adjudication of carried findings.** An adjudication here may not drop or
 resolve a carried finding (`receipt_adjudication_invalid`); the toolkit accepts
