@@ -1,4 +1,4 @@
-"""The file store: its folder checks, its index and the receipt files the index names.
+"""The file store: its folder checks, its index, the receipt files and their siblings.
 
 Ported from the toolkit's receipt reader, with its refusal names kept byte for
 byte (``docs/reader-name-map.md``). The folder checks are the ones in
@@ -11,6 +11,11 @@ not go through ``receipt_document.project_document``.
 A divergence waiver at ``divergence/pr-<n>-waiver.json`` in the store is passed
 over unread. That is the name its writer gives it; whether the toolkit's reader
 accepts the same set of names is unverified.
+
+``collect`` and ``read_in_place`` are the sibling readers' entry points; the
+sibling rules are in ``file_siblings``. They run the folder checks of
+``check_store`` and not the temp and sandbox root checks: a gated command runs
+``check_gated_store`` first.
 """
 from __future__ import annotations
 
@@ -18,7 +23,9 @@ import hashlib
 import json
 import os
 import re
+from typing import NamedTuple
 
+from . import file_siblings
 from .receipt_document import DIGEST
 from .refusal import Refusal, refuse
 from .store import StoreCheck, _chain, _identity, _read_bytes, _refuse_in_roots
@@ -28,6 +35,13 @@ INDEX = "review-run.index"
 RECEIPT = "review-run.json"
 # A whole store-relative path, so it is only ever used with ``fullmatch``.
 DIVERGENCE_WAIVER = re.compile(r"divergence/pr-[1-9][0-9]*-waiver\.json")
+
+
+class Receipt(NamedTuple):
+    path: str
+    relative: str
+    digest: str
+    doc: object
 
 
 def _named(call):
@@ -92,6 +106,11 @@ def read_index(store: str) -> set:
     lowercase hex digest, the second a path that is not empty. Any other line,
     a blank one included, refuses the whole index.
     """
+    return set(_index_lines(store))
+
+
+def _index_lines(store: str) -> list:
+    """``read_index``'s pairs in the order they were appended."""
     path = os.path.join(store, INDEX)
     if os.path.islink(path):
         refuse("receipt_index_symlink", path)
@@ -101,12 +120,12 @@ def read_index(store: str) -> set:
         text = _read_bytes(path, "receipt_index_unreadable", single_link=True).decode("utf-8")
     except UnicodeDecodeError:
         refuse("receipt_index_unparseable", path)
-    entries = set()
+    entries = []
     for number, line in enumerate(text.splitlines(), 1):
         fields = line.split("\t")
         if len(fields) != 7 or not DIGEST.fullmatch(fields[0]) or not fields[1]:
             refuse("receipt_index_unparseable", f"{path} line {number}")
-        entries.add((fields[0], fields[1]))
+        entries.append((fields[0], fields[1]))
     return entries
 
 
@@ -116,8 +135,13 @@ def indexed_receipts(base: str) -> list:
     A symlinked directory or ``*.json``, or a path that resolves outside the
     store, is refused by name: skipping it would let a blocking receipt hide.
     A divergence waiver is not a receipt: it is neither read nor returned.
+    A receipt the index names and the store no longer holds is not noticed
+    here; ``collect`` notices it.
     """
-    index = read_index(base)
+    return [(receipt.path, receipt.doc) for receipt in _walk(base, read_index(base))]
+
+
+def _walk(base: str, index: set) -> list:
     found = []
 
     def unlistable(error):
@@ -154,5 +178,108 @@ def indexed_receipts(base: str) -> list:
                 doc = json.loads(data.decode("utf-8"))
             except ValueError:
                 refuse("receipt_unparseable", path)
-            found.append((path, doc))
+            found.append(Receipt(path, relative, digest, doc))
     return found
+
+
+def _refuse_gone(base: str, lines: list, receipts: list) -> None:
+    """Refuse a store whose index names a receipt file that is no longer there.
+
+    Reading on without it could let an older round, or the receipt a sibling
+    replaces, count in its place. One absence is passed over: a sibling that a
+    rerun retired, which is one whose receipt's present bytes were indexed after
+    the sibling was.
+    """
+    present = {receipt.relative: receipt.digest for receipt in receipts}
+    last = {relative: number for number, (_, relative) in enumerate(lines)}
+    for relative, number in sorted(last.items()):
+        if relative in present or relative.rpartition("/")[2] != RECEIPT:
+            continue
+        directory, kind = file_siblings.place(relative)
+        source = f"{directory}/{RECEIPT}"
+        if kind and source in present and (present[source], source) in lines[number + 1:]:
+            continue
+        refuse(
+            "receipt_indexed_file_missing",
+            f"{os.path.join(base, relative)} (the index names a receipt the store no longer holds)",
+        )
+
+
+def _refusing(call):
+    """``_named``, and a document of an unexpected shape refuses too instead of raising."""
+    try:
+        return _named(call)
+    except (TypeError, KeyError, AttributeError, RecursionError) as exc:
+        refuse("receipt_reader_failed", f"{type(exc).__name__}: {exc}")
+
+
+def _read_store(store: str) -> tuple:
+    """(resolved store, every receipt), after the folder checks; nothing indexed may be gone."""
+
+    def run() -> tuple:
+        real = _check_folder(store)
+        lines = _index_lines(real)
+        receipts = _walk(real, set(lines))
+        _refuse_gone(real, lines, receipts)
+        return real, receipts
+
+    return _refusing(run)
+
+
+def collect(store: str) -> list:
+    """Every receipt of the store, as (path, doc), siblings included, in walk order.
+
+    Refuses ``receipt_indexed_file_missing`` when a receipt the index names is
+    gone, unless a rerun retired that sibling (``_refuse_gone``).
+    """
+    return [(receipt.path, receipt.doc) for receipt in _read_store(store)[1]]
+
+
+def _snapshot(found) -> list:
+    return sorted((path, json.dumps(doc, sort_keys=True)) for path, doc in found)
+
+
+def _verified(store: str, found: list, guard_patterns) -> file_siblings.Verified:
+    """The siblings of the store as it is now; ``found`` must be all of its receipts.
+
+    The store is read again: a receipt that went since ``collect`` refuses, and
+    so does a ``found`` that leaves one out or holds other contents
+    (``receipt_store_changed``).
+    """
+    real, receipts = _read_store(store)
+
+    def run() -> file_siblings.Verified:
+        if _snapshot(found) != _snapshot((receipt.path, receipt.doc) for receipt in receipts):
+            refuse("receipt_store_changed", f"{real} (the receipts given are not the ones the store holds)")
+        return file_siblings.verify(real, receipts, guard_patterns=guard_patterns)
+
+    return _refusing(run)
+
+
+def read_in_place(store: str, found: list, *, guard_patterns=None) -> tuple:
+    """(replaced paths, verified settled siblings, reparsed paths) of ``collect``'s answer.
+
+    A reader skips the replaced paths, so each receipt's last sibling stands for
+    it, and passes ``settled`` true to ``reconcile.refuse_cell_contradictions``
+    for the settled ones. The third set is always empty: reparses are retired.
+    ``guard_patterns`` is the caller's, and re-derives the cells of the findings
+    a settlement moved.
+    """
+    view = _verified(store, found, guard_patterns)
+    return view.replaced, set(view.settlements.values()), set()
+
+
+def adjudications(store: str, found: list, *, guard_patterns=None) -> dict:
+    """Each adjudicated receipt's path to its adjudication's, after every check of ``read_in_place``."""
+    return _verified(store, found, guard_patterns).adjudications
+
+
+def settlements(store: str, found: list, *, guard_patterns=None) -> dict:
+    """Each settled receipt's path to its settled sibling's, after every check of ``read_in_place``."""
+    return _verified(store, found, guard_patterns).settlements
+
+
+def reparsings(store: str, found: list, *, guard_patterns=None) -> dict:
+    """Always empty: a store holding a reparse refuses, as every check of ``read_in_place`` does."""
+    _verified(store, found, guard_patterns)
+    return {}

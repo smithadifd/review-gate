@@ -8,14 +8,17 @@ the file store (``guard_match`` here) normalizes every pattern as the
 ledger-records path does. A stored cell must also hold with a pattern that has
 a `**` segment read only as written, so normalizing such a pattern refuses more
 receipts and admits none; there this module may refuse a receipt the toolkit
-accepts. No I/O. Nothing on the merge path calls it, so ``LedgerRecords``
-answers are what they were.
+accepts. In the same way a stored cell on a path that normalizes to nothing must
+hold with that path read as empty and as `.` (``EMPTY_PATH_READINGS``). No I/O.
+Nothing on the merge path calls it, so ``LedgerRecords`` answers are what they
+were.
 
 Guard patterns come from the caller on every call that can need them. Absence
 refuses ``guard_set_missing``; it is never read as an empty set.
 """
 from __future__ import annotations
 
+from functools import partial
 import re
 
 from . import receipt_cells
@@ -65,6 +68,9 @@ RECONCILE_HEADER_LINES = (
     "index ", "new file mode ", "deleted file mode ", "old mode ", "new mode ", "Binary files ",
 )
 RECONCILE_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+# What a path that normalizes to nothing is read as: empty by the file store,
+# `.` by the ledger-records matcher. A stored cell must hold under each.
+EMPTY_PATH_READINGS = ("", ".")
 
 
 def _file_store_names(call, *args, **kwargs):
@@ -106,17 +112,17 @@ def _guard_normalize(path: str) -> str:
     return root + "/".join(parts)
 
 
-def guard_match(path: str, *, guard_patterns=None) -> list:
+def guard_match(path: str, *, guard_patterns=None, empty: str = "") -> list:
     """The patterns covering either spelling of `path`, as the file store reads them.
 
     Patterns are normalized by the function ``receipt_cells.guard_match`` uses
     on the ledger-records path: a `**` segment stays, and no `..` cancels it.
-    That matcher answers otherwise in one place: it reads a path that
-    normalizes to nothing as `.`, not as empty.
+    `empty` is what a path that normalizes to nothing is read as; with the
+    default that matcher answers otherwise, since it reads such a path as `.`.
     """
     patterns = require_guard_patterns(guard_patterns)
     folded = path.casefold()
-    normalized = _guard_normalize(folded)
+    normalized = _guard_normalize(folded) or empty
     matches = []
     for pattern in patterns:
         written = pattern.casefold()
@@ -127,11 +133,11 @@ def guard_match(path: str, *, guard_patterns=None) -> list:
     return matches
 
 
-def _guard_match_as_written(path: str, *, guard_patterns=None) -> list:
+def _guard_match_as_written(path: str, *, guard_patterns=None, empty: str = "") -> list:
     """``guard_match`` with a pattern that has a `**` segment read only as written."""
-    matched = guard_match(path, guard_patterns=guard_patterns)
+    matched = guard_match(path, guard_patterns=guard_patterns, empty=empty)
     folded = path.casefold()
-    spellings = (folded, _guard_normalize(folded))
+    spellings = (folded, _guard_normalize(folded) or empty)
     return [
         pattern for pattern in matched
         if "**" not in pattern.casefold().split("/")
@@ -139,9 +145,10 @@ def _guard_match_as_written(path: str, *, guard_patterns=None) -> list:
     ]
 
 
-def tag_cell(entry: dict, *, guard_patterns=None) -> tuple:
-    """The (cell, reason) a tagged entry's own file and line give."""
-    return _file_store_names(receipt_cells.tag_cell, entry, guard_patterns=guard_patterns, match=guard_match)
+def tag_cell(entry: dict, *, guard_patterns=None, empty: str = "") -> tuple:
+    """The (cell, reason) a tagged entry's own file and line give; `empty` as in ``guard_match``."""
+    return _file_store_names(receipt_cells.tag_cell, entry, guard_patterns=guard_patterns,
+                             match=partial(guard_match, empty=empty))
 
 
 def id_locator(ident):
@@ -892,13 +899,13 @@ def entry_locator(entry) -> str:
     return "%s:%s" % ("-" if file is None else file, "-" if line is None else line)
 
 
-def guard_file_drift(entry: dict, *, guard_patterns=None) -> bool:
+def guard_file_drift(entry: dict, *, guard_patterns=None, empty: str = "") -> bool:
     """Only a plain harden whose tags now compute a guard-file block."""
     require_guard_patterns(guard_patterns)
     return (
         entry.get("cell") == "harden"
         and entry.get("cell_reason") is None
-        and tag_cell(entry, guard_patterns=guard_patterns) == ("block", "guard-file")
+        and tag_cell(entry, guard_patterns=guard_patterns, empty=empty) == ("block", "guard-file")
     )
 
 
@@ -989,10 +996,16 @@ def repeat_problem(entry: dict, name: str, doc: dict, lane, peers: list, *, guar
     require_guard_patterns(guard_patterns)
     # A plain list, as in lane_receipt_before. carry_forward takes a carried nit from nits_carried too.
     # A repeat needs tags that give a block, and normalizing a pattern only adds matches, so what
-    # verifies as written verifies under `guard_match` too: this one reading is both of them.
-    return _file_store_names(receipt_cells.repeat_problem, entry, name, doc, lane, list(peers),
-                             guard_patterns=guard_patterns, match=_guard_match_as_written,
-                             carried_nits=name == "nits_carried")
+    # verifies as written verifies under `guard_match` too: for patterns this one reading is both.
+    # Neither reading of an empty path contains the other, so each is verified.
+    for empty in EMPTY_PATH_READINGS:
+        problem = _file_store_names(receipt_cells.repeat_problem, entry, name, doc, lane, list(peers),
+                                    guard_patterns=guard_patterns,
+                                    match=partial(_guard_match_as_written, empty=empty),
+                                    carried_nits=name == "nits_carried")
+        if problem is not None:
+            return problem
+    return None
 
 
 def cell_problem(entry: dict, name: str, doc: dict, lane, peers: list, *, guard_patterns=None):
@@ -1018,13 +1031,15 @@ def cell_problem(entry: dict, name: str, doc: dict, lane, peers: list, *, guard_
         return None
     if reason == REPEAT_REASON:
         return repeat_problem(entry, name, doc, lane, peers, guard_patterns=guard_patterns)
-    # Both readings must give the stored cell, so normalizing can refuse more and never admits.
-    for match in (_guard_match_as_written, guard_match):
-        computed = _file_store_names(receipt_cells.tag_cell, entry, guard_patterns=guard_patterns, match=match)
-        if (entry.get("cell"), reason) != computed:
-            return "cell=%s cell_reason=%s, its tags give cell=%s cell_reason=%s" % (
-                entry.get("cell"), reason, computed[0], computed[1],
-            )
+    # Every reading must give the stored cell, so a second reading can refuse more and never admits.
+    for empty in EMPTY_PATH_READINGS:
+        for match in (_guard_match_as_written, guard_match):
+            computed = _file_store_names(receipt_cells.tag_cell, entry, guard_patterns=guard_patterns,
+                                         match=partial(match, empty=empty))
+            if (entry.get("cell"), reason) != computed:
+                return "cell=%s cell_reason=%s, its tags give cell=%s cell_reason=%s" % (
+                    entry.get("cell"), reason, computed[0], computed[1],
+                )
     return None
 
 
@@ -1040,8 +1055,25 @@ def _nit_gives_block(entry: dict, *, guard_patterns) -> bool:
         entry.get("cell") == "nit"
         and (entry.get("line") is None or isinstance(entry.get("file"), (str, type(None))))
         and all(entry.get(key) in known for key, known in words)
-        and tag_cell(entry, guard_patterns=guard_patterns)[0] == "block"
+        and any(tag_cell(entry, guard_patterns=guard_patterns, empty=empty)[0] == "block"
+                for empty in EMPTY_PATH_READINGS)
     )
+
+
+def refuse_moved_contradictions(path: str, doc: dict, lane, peers: list, *, guard_patterns=None) -> None:
+    """Refuse a verified settled sibling whose `fixed_by_delta` entry has another cell.
+
+    Each entry, its `settle` record set aside, must be a well-formed block entry
+    whose cell cell_problem re-derives. Refuses `receipt_contradictory`.
+    """
+    require_guard_patterns(guard_patterns)
+    for entry in doc.get("fixed_by_delta") or []:
+        carried = _strip(entry) if isinstance(entry, dict) else entry
+        problem = findings_problem([carried], "blocks_carried")
+        if problem is None:
+            problem = cell_problem(carried, "blocks_carried", doc, lane, peers, guard_patterns=guard_patterns)
+        if problem is not None:
+            refuse("receipt_contradictory", "%s fixed_by_delta %s %s" % (path, entry_locator(entry), problem))
 
 
 def refuse_cell_contradictions(
@@ -1069,13 +1101,7 @@ def refuse_cell_contradictions(
         return
     fixed = doc.get("fixed_by_delta")
     if settled:
-        for entry in fixed or []:
-            carried = _strip(entry) if isinstance(entry, dict) else entry
-            problem = findings_problem([carried], "blocks_carried")
-            if problem is None:
-                problem = cell_problem(carried, "blocks_carried", doc, lane, peers, guard_patterns=guard_patterns)
-            if problem is not None:
-                refuse("receipt_contradictory", "%s fixed_by_delta %s %s" % (path, entry_locator(entry), problem))
+        refuse_moved_contradictions(path, doc, lane, peers, guard_patterns=guard_patterns)
     elif fixed is not None and fixed != []:
         entry = fixed[0] if isinstance(fixed, list) else fixed
         refuse(
@@ -1112,7 +1138,9 @@ def refuse_cell_contradictions(
                     and not _nit_gives_block(entry, guard_patterns=guard_patterns)):
                 continue
             problem = cell_problem(entry, name, doc, lane, peers, guard_patterns=guard_patterns)
-            if problem is not None and superseded and guard_file_drift(entry, guard_patterns=guard_patterns):
+            if problem is not None and superseded and all(
+                    guard_file_drift(entry, guard_patterns=guard_patterns, empty=empty)
+                    for empty in EMPTY_PATH_READINGS):
                 continue
             if problem is not None:
                 refuse("receipt_contradictory", "%s %s %s %s" % (path, name, entry_locator(entry), problem))

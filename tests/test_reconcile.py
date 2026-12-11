@@ -784,7 +784,8 @@ def test_the_file_store_cells_leave_the_records_matcher_alone():
 
 
 def test_the_repeat_rule_matches_guard_files_the_same_way_at_every_depth():
-    # Under the empty pattern only the file store reads "a/.." as a guard file.
+    # Under the empty pattern "a/.." is a guard file only when read as empty. That reading verifies
+    # at every depth, so what refuses is the `.` reading, at the top; under both patterns each verifies.
     prior = finding(file="a/..", breaks="evidence", cell="harden")
     ident = rc.carried_id(prior)
     entry = dict(prior, cell_reason="repeat_untouched", residual_of=ident, residual_root=ident,
@@ -793,7 +794,9 @@ def test_the_repeat_rule_matches_guard_files_the_same_way_at_every_depth():
     two = rubric([entry], reconcile_base=HEAD, reviewed_head=OTHER_HEAD)
     three = rubric(hardened=[entry], round=3, reconcile_base=OTHER_HEAD)
     peers = [("sol", one), ("sol", two)]
-    assert rc.repeat_problem(entry, "hardened_carried", three, "sol", peers, guard_patterns=("",)) is None
+    assert rc.repeat_problem(entry, "hardened_carried", three, "sol", peers, guard_patterns=("",)) == (
+        "repeat_untouched unverifiable (its tags give harden, not block)")
+    assert rc.repeat_problem(entry, "hardened_carried", three, "sol", peers, guard_patterns=("", ".")) is None
 
 
 # Stored cells.
@@ -1026,3 +1029,46 @@ def test_drift_under_a_respelled_globstar_is_projected_and_still_excused():
     assert rc.carry_guard_file_drift(doc, guard_patterns=patterns)["open_bugs"] == 1
     # A superseded round's plain harden is excused as guard drift, so it is not refused anew.
     rc.refuse_cell_contradictions("r", doc, "sol", [("sol", successor())], guard_patterns=patterns)
+
+
+# A path that normalizes to nothing is read as empty and as `.`; a stored cell holds under both.
+
+NOTHING = "a/.."
+
+
+@pytest.mark.parametrize("shape,problem", [
+    (stored_harden, "cell=harden cell_reason=None, its tags give cell=block cell_reason=guard-file"),
+    (stored_block, "cell=block cell_reason=guard-file, its tags give cell=harden cell_reason=None"),
+    (stored_repeat, "repeat_untouched unverifiable (its tags give harden, not block)"),
+], ids=["plain-harden", "guard-file-block", "repeat-harden"])
+# `**/` as written covers the empty reading alone; normalized, it covers both.
+@pytest.mark.parametrize("pattern", ["", ".", "**/"], ids=["only-as-empty", "only-as-dot", "as-written-only-as-empty"])
+def test_a_path_that_normalizes_to_nothing_has_no_cell_the_two_readings_disagree_on(shape, problem, pattern):
+    assert store_answers(shape, NOTHING, pattern) == (
+        problem, ("receipt_contradictory", f"r findings {NOTHING}:1 {problem}"))
+
+
+@pytest.mark.parametrize("shape", [stored_block, stored_repeat], ids=["guard-file-block", "repeat-harden"])
+def test_a_cell_both_readings_of_an_empty_path_give_is_accepted(shape):
+    entry, doc, peers = shape(NOTHING)
+    assert rc.cell_problem(entry, "findings", doc, "sol", peers, guard_patterns=("", ".")) is None
+
+
+@pytest.mark.parametrize("pattern", ["", "."], ids=["only-as-empty", "only-as-dot"])
+def test_a_carried_nit_that_either_reading_of_an_empty_path_blocks_is_rederived(pattern):
+    _, doc = carried_nit(file=NOTHING, breaks="evidence")
+    detail = refused("receipt_contradictory", rc.refuse_cell_contradictions, "r", doc, "sol", [],
+                     guard_patterns=(pattern,))
+    assert detail.startswith(f"r nits_carried {NOTHING}:1 cell=nit"), detail
+
+
+@pytest.mark.parametrize("pattern", ["", "."], ids=["only-as-empty", "only-as-dot"])
+def test_drift_under_one_reading_of_an_empty_path_is_not_excused(pattern):
+    _, doc, _ = stored_harden(NOTHING)
+    refused("receipt_contradictory", rc.refuse_cell_contradictions, "r", doc, "sol", [("sol", successor())],
+            guard_patterns=(pattern,))
+
+
+def test_drift_under_both_readings_of_an_empty_path_is_excused():
+    _, doc, _ = stored_harden(NOTHING)
+    rc.refuse_cell_contradictions("r", doc, "sol", [("sol", successor())], guard_patterns=("", "."))

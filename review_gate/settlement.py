@@ -4,7 +4,8 @@ Unlike the toolkit, families come from served_model, not lane names, and
 output digests are shape-checked, not replayed. An adjudication may not resolve
 carried findings; the toolkit honours resolved flags set by the seat. Group
 settles and reparses refuse because their evidence is not in the ledger.
-Path metadata is never opened or compared.
+``check_slot`` never opens or compares path metadata; ``check_exact`` compares
+it too, for the file store, which also replays the archived outputs.
 """
 from __future__ import annotations
 
@@ -38,20 +39,20 @@ def _need(condition, event, why, name=SETTLEMENT):
         refuse(name, f"{event.id} {why}")
 
 
-def _comparable(value):
+def _comparable(value, ignored):
     if isinstance(value, dict):
-        return {key: _comparable(entry) for key, entry in value.items() if key not in PATHS}
+        return {key: _comparable(entry, ignored) for key, entry in value.items() if key not in ignored}
     if isinstance(value, list):
-        return [_comparable(entry) for entry in value]
+        return [_comparable(entry, ignored) for entry in value]
     return value
 
 
-def _canonical(value):
-    return json.dumps(_comparable(value), sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+def _canonical(value, ignored=PATHS):
+    return json.dumps(_comparable(value, ignored), sort_keys=True, ensure_ascii=True, separators=(",", ":"))
 
 
-def _same(left, right):
-    return _canonical(left) == _canonical(right)
+def _same(left, right, ignored=PATHS):
+    return _canonical(left, ignored) == _canonical(right, ignored)
 
 
 def _text(value):
@@ -118,7 +119,7 @@ def _adjudication(doc, source, event):
     _adjudication_carried(doc, source, event)
 
 
-def _partition(doc, source, event):
+def _partition(doc, source, event, ignored=PATHS):
     for owner, key in ((source, "blocks_carried"), (doc, "blocks_carried"), (doc, "fixed_by_delta"),
                        (source, "resolved_carried"), (doc, "resolved_carried"),
                        (source, "hardened_carried"), (doc, "hardened_carried")):
@@ -126,20 +127,20 @@ def _partition(doc, source, event):
               and all(isinstance(e, dict) for e in owner.get(key, [])), event, "partition")
     fixed = doc.get("fixed_by_delta", [])
     _need(all(isinstance(e.get("settle"), dict) for e in fixed), event, "partition")
-    moved = Counter(_canonical(_strip(e)) for e in fixed)
-    kept = Counter(_canonical(e) for e in doc.get("blocks_carried", []))
-    _need(Counter(_canonical(e) for e in source.get("blocks_carried", [])) == kept + moved,
+    moved = Counter(_canonical(_strip(e), ignored) for e in fixed)
+    kept = Counter(_canonical(e, ignored) for e in doc.get("blocks_carried", []))
+    _need(Counter(_canonical(e, ignored) for e in source.get("blocks_carried", [])) == kept + moved,
           event, "partition")
-    _need(_same(doc.get("hardened_carried", []), source.get("hardened_carried", [])),
+    _need(_same(doc.get("hardened_carried", []), source.get("hardened_carried", []), ignored),
           event, "partition")
     inherited = source.get("resolved_carried", [])
     resolved = doc.get("resolved_carried", [])
-    _need(_same(resolved[:len(inherited)], inherited), event, "partition")
-    available = Counter(_canonical(e) for e in source.get("hardened_carried", []))
-    taken = Counter(_canonical(_strip(e)) for e in inherited)
+    _need(_same(resolved[:len(inherited)], inherited, ignored), event, "partition")
+    available = Counter(_canonical(e, ignored) for e in source.get("hardened_carried", []))
+    taken = Counter(_canonical(_strip(e), ignored) for e in inherited)
     for entry in resolved[len(inherited):]:
         _need(isinstance(entry.get("settle"), dict), event, "partition")
-        key = _canonical(_strip(entry))
+        key = _canonical(_strip(entry), ignored)
         taken[key] += 1
         _need(taken[key] <= available[key], event, "partition")
     return [(True, entry) for entry in fixed] + [(False, entry) for entry in resolved[len(inherited):]]
@@ -313,6 +314,22 @@ def _open(doc, moved, event):
         _need(_text(why) and "\n" not in why and "\r" not in why, event, "open")
 
 
+def _copies(doc, source, ignored):
+    """Whether every field a settlement may not change is the source's."""
+    return all((key in doc) == (key in source) and _same(doc.get(key), source.get(key), ignored)
+               for key in (set(doc) | set(source)) - RECORD - CHANGED - ignored)
+
+
+def check_exact(doc, source, event):
+    """The copied and partition rules of a settlement with path metadata compared too.
+
+    ``check_slot`` passes over a difference in a path key; call this after it,
+    on the settled document and its source, where such a difference refuses.
+    """
+    _need(_copies(doc, source, frozenset()), event, "copied")
+    _partition(doc, source, event, frozenset())
+
+
 def _settlement(doc, source, earlier, event):
     _need("settled_from" not in source and _same(source.get("fixed_by_delta", []), []),
           event, "chained")
@@ -322,8 +339,7 @@ def _settlement(doc, source, earlier, event):
     _need(all(_text(doc.get(key)) for key in ("settled_by", "settled_at"))
           and isinstance(reason, str) and len(reason) >= 20 and not reason[:1].isspace(), event, "record")
     _need(ledger_records.family(source.get("served_model")) is not None
-          and all((key in doc) == (key in source) and _same(doc.get(key), source.get(key))
-                  for key in (set(doc) | set(source)) - RECORD - CHANGED - PATHS), event, "copied")
+          and _copies(doc, source, PATHS), event, "copied")
     _need(source.get("verdict") in ("approved", "changes_requested"), event, "source")
     moved = _partition(doc, source, event)
     for block, entry in moved:
@@ -337,6 +353,15 @@ def _settlement(doc, source, earlier, event):
                     + len(doc.get("blocks_carried", [])))
           and all(_same(cells[key], original.get(key)) for key in ("harden", "nit"))
           and _count(doc.get("open_bugs")) and _same(doc["open_bugs"], cells["block"]), event, "cells")
+
+
+def check_retired_forms(doc, event):
+    """Refuse the two retired forms by name: a reparsed document, a group-settled entry."""
+    _need("reparsed_from" not in doc, event, "reparse", "receipt_reparse_unsupported")
+    _need(not any(isinstance(entry.get("settle"), dict)
+                  and ("group" in entry["settle"] or entry["settle"].get("kind") == "group-member")
+                  for entry in _entries(doc, event)),
+          event, "group", "receipt_settlement_group_unsupported")
 
 
 def check_slot(events, documents, earlier_documents=()):
@@ -366,11 +391,7 @@ def check_slot(events, documents, earlier_documents=()):
     for event in events:
         _need(event.id in documents and isinstance(documents[event.id], dict), event, "document", CHAIN)
         doc = documents[event.id]
-        _need("reparsed_from" not in doc, event, "reparse", "receipt_reparse_unsupported")
-        _need(not any(isinstance(entry.get("settle"), dict)
-                      and ("group" in entry["settle"] or entry["settle"].get("kind") == "group-member")
-                      for entry in _entries(doc, event)),
-              event, "group", "receipt_settlement_group_unsupported")
+        check_retired_forms(doc, event)
         sources = set(doc) & SOURCES
         corrections = sources - {"rerun_of"}
         kind = ("settled" if "settled_from" in sources else
