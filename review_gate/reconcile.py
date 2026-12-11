@@ -1044,6 +1044,22 @@ def _nit_gives_block(entry: dict, *, guard_patterns) -> bool:
     )
 
 
+def refuse_moved_contradictions(path: str, doc: dict, lane, peers: list, *, guard_patterns=None) -> None:
+    """Refuse a verified settled sibling whose `fixed_by_delta` entry has another cell.
+
+    Each entry, its `settle` record set aside, must be a well-formed block entry
+    whose cell cell_problem re-derives. Refuses `receipt_contradictory`.
+    """
+    require_guard_patterns(guard_patterns)
+    for entry in doc.get("fixed_by_delta") or []:
+        carried = _strip(entry) if isinstance(entry, dict) else entry
+        problem = findings_problem([carried], "blocks_carried")
+        if problem is None:
+            problem = cell_problem(carried, "blocks_carried", doc, lane, peers, guard_patterns=guard_patterns)
+        if problem is not None:
+            refuse("receipt_contradictory", "%s fixed_by_delta %s %s" % (path, entry_locator(entry), problem))
+
+
 def refuse_cell_contradictions(
     path: str, doc: dict, lane, peers: list, settled: bool = False, *,
     historical: bool = False, superseding_peers: list | None = None, guard_patterns=None,
@@ -1069,13 +1085,7 @@ def refuse_cell_contradictions(
         return
     fixed = doc.get("fixed_by_delta")
     if settled:
-        for entry in fixed or []:
-            carried = _strip(entry) if isinstance(entry, dict) else entry
-            problem = findings_problem([carried], "blocks_carried")
-            if problem is None:
-                problem = cell_problem(carried, "blocks_carried", doc, lane, peers, guard_patterns=guard_patterns)
-            if problem is not None:
-                refuse("receipt_contradictory", "%s fixed_by_delta %s %s" % (path, entry_locator(entry), problem))
+        refuse_moved_contradictions(path, doc, lane, peers, guard_patterns=guard_patterns)
     elif fixed is not None and fixed != []:
         entry = fixed[0] if isinstance(fixed, list) else fixed
         refuse(

@@ -59,14 +59,75 @@ path reads no index and no receipt file.
 A receipt needs no `tier` here and does not go through the document projection
 the ledger-records path uses.
 
+## Names raised by the sibling readers
+
+`collect`, `read_in_place`, `adjudications`, `settlements` and `reparsings` in
+`review_gate/file_store.py`, with the sibling rules in
+`review_gate/file_siblings.py`. They check every receipt in the store, so one
+refused sibling refuses the store: nothing falls back to its source or to an
+earlier round.
+
+| Toolkit name | Fault | File store | Ledger records |
+|---|---|---|---|
+| `receipt_adjudication_invalid` | an adjudication marker or directory without the other, no receipt beside it, another receipt or other bytes named, or the sibling rules in `review_gate/settlement.py` | the same name | the same name, or `receipt_sibling_chain_invalid` |
+| `receipt_settlement_invalid` | the same faults of a settled sibling, a changed path field, or an archived output that is absent, not the store's own regular file, at another path or with another digest | the same name | the same name, or `receipt_sibling_chain_invalid`; no output is replayed |
+| `receipt_reparse_invalid` | a `-reparsed` directory whose document has no `reparsed_from` | the same name | not offered |
+| none | a document with `reparsed_from`, any value | `receipt_reparse_unsupported` | `receipt_reparse_unsupported` |
+| none | an entry whose `settle` object has `group` or kind `group-member` | `receipt_settlement_group_unsupported` | `receipt_settlement_group_unsupported` |
+| `receipt_contradictory` | a finding a settlement moved whose tags give another cell, or an adjudication with a `fixed_by_delta` entry | `receipt_contradictory` | the moved finding's case was not compared; the adjudication is `receipt_settlement_invalid` |
+| none | the index names a receipt file the store no longer holds | `receipt_indexed_file_missing` | not offered |
+| none | the receipts given to a sibling reader are not all of the store's, as it holds them now | `receipt_store_changed` | not offered |
+| none | a guard pattern with a `**` segment that normalizing changes | `guard_pattern_unnormalized` | accepted |
+| none | no guard patterns, an empty list included, or a value that is not a list of strings | `guard_set_missing`, `guard_set_malformed` | an empty set is accepted; the other two have the same names |
+| `receipt_reader_failed` | a document of a shape the sibling rules cannot compare | `receipt_reader_failed` | not compared |
+
+One absent receipt is passed over: a sibling that a rerun retired, which is one
+whose receipt's present bytes were indexed after the sibling was.
+
+## Where `settlement` and the toolkit differ
+
+The file store reads siblings through `review_gate/settlement.py`, so two of its
+differences from the toolkit apply here. What each admits and refuses was seen by
+running both readers on synthetic stores; parity beyond those is unverified.
+
+**Family derivation.** `settlement` takes a family from `served_model`; the
+toolkit takes it from the lane name.
+
+- Accepted here and refused by the toolkit: a lane-probe or `settle_open` record
+  whose `lane` is not one of its review lanes, or whose `launch_kind` is not that
+  lane's. This is an open gap, not an intended change: this package names no
+  review lane.
+- Refused here and accepted by the toolkit: a finding raised by a document that
+  names another `lane` in the same row, as a fallback lane's round does.
+
+**Adjudication of carried findings.** An adjudication here may not drop or
+resolve a carried finding (`receipt_adjudication_invalid`); the toolkit accepts
+what the seat wrote.
+
+## Also refused here and accepted by the toolkit's reader
+
+- A settlement whose source is `crashed` or `unparseable`, carries `rerun_of` or
+  a `settle` record, or names a served model of no family.
+- A settlement whose raising receipt records a `round` that is not lower.
+- An adjudication that is not `approved`, that lacks or changes `requested_model`,
+  `tier`, `counts_toward_cap`, `changed_files_sha256`, `base`, `pr_repo` or
+  `prior_receipt`, or that has a `fixed_by_delta` entry. A receipt without those
+  fields cannot be adjudicated here.
+- An adjudication of a served model of no family, or of a round 2 or later
+  receipt that has no `blocks_carried` or `hardened_carried` list.
+- A receipt whose finding or carried list is not a list.
+- A moved finding whose tags give another cell: the toolkit refuses it when it
+  counts the receipt, not when it reads the siblings.
+- An indexed receipt that is gone, but for the retired sibling above.
+
 ## Cases that differ by path
 
 | Case | File store | Ledger records |
 |---|---|---|
 | receipts name another head | `receipt_stale_head` (not ported yet) | `receipts_missing`: receipts of another head are not read |
-| a document with `rerun_of` | no name of its own: the toolkit reader groups read so far do not mention `rerun_of`, and none is added | `receipt_settlement_unsupported` |
+| a document with `rerun_of` | no name of its own: one with no sibling is read as written; as the source of a sibling it refuses under the sibling's name | `receipt_settlement_unsupported` |
 | settlement shapes in the event payload | there is no event payload; a document's settlement faults keep the names below | `receipt_settlement_unsupported` |
-| a `fixed_by_delta` entry outside a verified settled sibling | `receipt_contradictory` | `receipt_settlement_invalid` |
+| a `fixed_by_delta` entry outside a verified settled sibling | `receipt_contradictory`; as the source of a settlement, `receipt_settlement_invalid` | `receipt_settlement_invalid` |
 | a `hardened_carried` entry in another cell (the toolkit accepts it) | `receipt_findings_unparseable` | `receipt_document_inconsistent`, unless `resolved_carried` names it |
 | a `nits_carried` entry stored `nit` whose tags give a block, with no `cell_reason` or one such as `unprobed`, `guard-file` or an unknown word (the toolkit accepts it) | `receipt_contradictory` | accepted |
 | model document faults | not ported yet; their names come with the model policy | not offered |
@@ -80,6 +141,4 @@ stay byte for byte when their code is ported.
 
 - Tier: `receipt_tier_invalid`.
 - Receipt files: `receipt_missing`.
-- Sibling receipts: `receipt_adjudication_invalid`,
-  `receipt_settlement_invalid`, `receipt_reparse_invalid`,
-  `receipt_reparse_chain_stale`.
+- Not ported: `receipt_reparse_chain_stale`, since reparses are retired.
