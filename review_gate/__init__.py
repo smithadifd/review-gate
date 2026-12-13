@@ -6,4 +6,4 @@ transport and store boundaries. Bare CLI merge is retired globally; check,
 recovery, receipt import/recording and item resolution keep their semantics.
 """
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
