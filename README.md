@@ -228,8 +228,10 @@ a later-round approval can correct either failure. Approved and changes-requeste
 Crashed and unparseable newest rounds never fall back.
 Block findings each need their own standing waiver. Every document harden, including one
 collapsed into a block on the same id in the event, needs an exact-source child outside
-`--items`; a block waiver does not answer it. The source is `<item>:harden:<origin>`, with
-the origin resolved through the event entry's carried root. Event hardens must occur in
+`--items`; a block waiver does not answer it. A follow-up whose links name the pull request
+under review or its item id, in any link type, does not cover a finding; the required
+`child-of` link is only its parent, not an identity. The source is `<item>:harden:<origin>`,
+with the origin resolved through the event entry's carried root. Event hardens must occur in
 the document's harden set; any other document harden must have a block event entry on its id,
 else `receipt_document_inconsistent` names the receipt event. Missing, by-path or altered
 documents refuse `receipt_doc_missing`, `receipt_doc_not_inline` or `receipt_doc_altered`;

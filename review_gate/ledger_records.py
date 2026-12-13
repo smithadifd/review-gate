@@ -344,11 +344,15 @@ class LedgerRecords:
             if len(repo_parts) != 2:
                 refuse("hardening_missing", "subject repository must name owner/repo")
             wanted = (*repo_parts, subject.number)
-            # Conservatively treat same-number near misses as identifying this PR:
-            # bare references, whitespace/padding/case variants, and URL suffixes.
+            # Conservatively read bare references and common GitHub URL variants
+            # as identifying this PR, even outside the receipts' exact grammar.
             ambiguous_pr = re.compile(
-                rf"(?:#?0*{subject.number}|{re.escape(subject.repo.casefold())}#0*{subject.number}|"
-                rf"https://github\.com/{re.escape(subject.repo.casefold())}/pull/0*{subject.number}(?:[/#?].*)?)"
+                rf"(?:#?|{re.escape(subject.repo.casefold())}#)0*{subject.number}"
+            )
+            github_pr = re.compile(
+                r"(?:https?://)?(?:(?:www\.)?github\.com/|api\.github\.com/repos/)"
+                rf"{re.escape(subject.repo.casefold())}/pulls?/(?P<number>[0-9]+)"
+                r"(?:\.(?:diff|patch))?(?:[/#?].*)?"
             )
             verified_documents = {}
             counted = self._deciding(lg, subject, item, verified_documents=verified_documents)
@@ -387,11 +391,14 @@ class LedgerRecords:
                                 # A damaged link cannot prove a separate follow-up.
                                 continue
                             if any(
-                                (link.payload["rel"] in ("pr", "url")
-                                 and ((identity := pull_request(link.payload["target"])) == wanted
-                                      or (identity is None
-                                          and ambiguous_pr.fullmatch(link.payload["target"].strip().casefold()) is not None)))
-                                or (link.payload["rel"] == "item" and link.payload["target"] == item)
+                                # The required parent link is structural, not self-identity.
+                                link.payload["rel"] != "child-of"
+                                and (link.payload["target"] == item
+                                     or pull_request(link.payload["target"]) == wanted
+                                     or ambiguous_pr.fullmatch(
+                                         target := link.payload["target"].strip().casefold()) is not None
+                                     or ((url := github_pr.fullmatch(target)) is not None
+                                         and url["number"].lstrip("0") == str(subject.number)))
                                 for link in links
                             ):
                                 continue

@@ -284,6 +284,58 @@ def test_hardening_excludes_child_identifying_this_pr(hardening_rig, rel, form, 
     refused("hardening_missing", r.port.hardening, r.subject, ITEM)
 
 
+@pytest.mark.parametrize("rel", ["url", "pr", "blocks", "duplicate-of", "item"])
+def test_hardening_item_alias_in_any_link_type_refuses(hardening_rig, rel):
+    r = hardening_rig
+    r.append("item.linked", {"rel": rel, "target": ITEM}, item="it-followup")
+    refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+
+
+@pytest.mark.parametrize("rel", ["url", "pr", "blocks", "duplicate-of", "item"])
+@pytest.mark.parametrize("target", [
+    "http://github.com/{repo}/pull/{number}",
+    "https://www.github.com/{repo}/pull/{number}",
+    "github.com/{repo}/pull/{number}",
+    "https://github.com/{repo}/pull/{number}.diff",
+    "https://github.com/{repo}/pull/{number}.patch",
+    "https://api.github.com/repos/{repo}/pulls/{number}",
+    "https://api.github.com/repos/{repo}/pulls/{number}?diff=split",
+    "https://www.github.com/{repo}/pull/{number}#discussion",
+    "github.com/{repo}/pull/{number}/files",
+    "https://api.github.com/repos/{repo}/pulls/{number}/",
+    "http://github.com/{repo}/pulls/{number}",
+    "HTTPS://WWW.GITHUB.COM/{repo}/PULL/{number}.PATCH",
+], ids=["http", "www", "schemeless", "diff", "patch", "api", "api-query",
+        "www-fragment", "schemeless-files", "api-slash", "pulls", "uppercase"])
+def test_hardening_common_pr_url_in_any_link_type_refuses(hardening_rig, rel, target):
+    r = hardening_rig
+    target = target.format(repo=r.subject.repo, number=r.subject.number)
+    r.append("item.linked", {"rel": rel, "target": target}, item="it-followup")
+    refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+
+
+@pytest.mark.parametrize("other", ["repository", "number", "issue"])
+@pytest.mark.parametrize("target", [
+    "http://github.com/{repo}/{kind}/{number}",
+    "https://www.github.com/{repo}/{kind}/{number}",
+    "github.com/{repo}/{kind}/{number}",
+    "https://github.com/{repo}/{kind}/{number}.diff",
+    "https://github.com/{repo}/{kind}/{number}.patch",
+    "https://api.github.com/repos/{repo}/{kinds}/{number}",
+], ids=["http", "www", "schemeless", "diff", "patch", "api"])
+def test_hardening_unrelated_common_pr_url_still_covers(hardening_rig, other, target):
+    r = hardening_rig
+    target = target.format(
+        repo="elsewhere/widget" if other == "repository" else r.subject.repo,
+        number=r.subject.number + 1 if other == "number" else r.subject.number,
+        kind="issues" if other == "issue" else "pull",
+        kinds="issues" if other == "issue" else "pulls",
+    )
+    r.append("item.linked", {"rel": "url", "target": target}, item="it-followup")
+    evidence = r.port.hardening(r.subject, ITEM)[1]
+    assert [child for child, _ in evidence[0][2]] == ["it-followup"]
+
+
 def test_hardening_legitimate_child_still_covers_same_finding(hardening_rig):
     r = hardening_rig
     r.append("item.linked", {"rel": "url", "target": r.subject.url}, item="it-followup")
