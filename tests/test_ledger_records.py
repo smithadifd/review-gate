@@ -261,6 +261,122 @@ def test_hardening_needs_exact_current_child_not_closing_item(ledger_rig):
     refused("hardening_missing", r.port.hardening, replace(r.subject, items=(ITEM, "it-followup")), ITEM)
 
 
+@pytest.fixture
+def hardening_rig(ledger_rig):
+    r = ledger_rig
+    r.documented_receipt(findings=[{"id": "f.py:1#x", "cell": "harden"}])
+    r.documented_receipt("claude")
+    r.followup(document_id("f.py:1#x"))
+    return r
+
+
+@pytest.mark.parametrize("rel,form", [
+    ("pr", "url"), ("pr", "qualified"), ("url", "url"), ("url", "qualified"),
+    ("item", "alias"),
+])
+@pytest.mark.parametrize("upper", [False, True])
+def test_hardening_excludes_child_identifying_this_pr(hardening_rig, rel, form, upper):
+    r = hardening_rig
+    repo = r.subject.repo.upper() if upper else r.subject.repo
+    target = (f"https://github.com/{repo}/pull/{r.subject.number}" if form == "url"
+              else f"{repo}#{r.subject.number}" if form == "qualified" else ITEM)
+    r.append("item.linked", {"rel": rel, "target": target}, item="it-followup")
+    refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+
+
+def test_hardening_legitimate_child_still_covers_same_finding(hardening_rig):
+    r = hardening_rig
+    r.append("item.linked", {"rel": "url", "target": r.subject.url}, item="it-followup")
+    r.followup(document_id("f.py:1#x"), item="it-legitimate")
+    evidence = r.port.hardening(r.subject, ITEM)[1]
+    assert [child for child, _ in evidence[0][2]] == ["it-legitimate"]
+
+
+@pytest.mark.parametrize("rel", ["pr", "url"])
+@pytest.mark.parametrize("other", ["repository", "number"])
+@pytest.mark.parametrize("form", ["url", "qualified"])
+def test_hardening_child_identifying_another_pr_still_covers(hardening_rig, rel, other, form):
+    r = hardening_rig
+    repo = "elsewhere/widget" if other == "repository" else r.subject.repo
+    number = r.subject.number + 1 if other == "number" else r.subject.number
+    target = (f"https://github.com/{repo}/pull/{number}" if form == "url"
+              else f"{repo}#{number}")
+    r.append("item.linked", {"rel": rel, "target": target}, item="it-followup")
+    evidence = r.port.hardening(r.subject, ITEM)[1]
+    assert [child for child, _ in evidence[0][2]] == ["it-followup"]
+
+
+@pytest.mark.parametrize("rel", ["pr", "url"])
+@pytest.mark.parametrize("form", [
+    "trailing-space", "leading-space", "trailing-slash", "bare-number",
+    "missing-number", "zero-padded", "wrong-host-case",
+])
+def test_hardening_ambiguous_child_identity_fails_closed(hardening_rig, rel, form):
+    r = hardening_rig
+    target = {
+        "trailing-space": r.subject.url + " ",
+        "leading-space": " " + r.subject.url,
+        "trailing-slash": r.subject.url + "/",
+        "bare-number": f"#{r.subject.number}",
+        "missing-number": f"{r.subject.repo}#",
+        "zero-padded": f"{r.subject.repo}#0{r.subject.number}",
+        "wrong-host-case": r.subject.url.replace("github.com", "GITHUB.COM"),
+    }[form]
+    r.append("item.linked", {"rel": rel, "target": target}, item="it-followup")
+    refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+
+
+@pytest.mark.parametrize("payload", [
+    [], {}, {"rel": "pr"}, {"target": ITEM},
+    {"rel": "pr", "target": None}, {"rel": "url", "target": 7},
+    {"rel": "item", "target": ""}, {"rel": "PR", "target": ITEM},
+    {"rel": "url", "target": "elsewhere/widget#8", "extra": True},
+])
+def test_hardening_malformed_child_link_fails_closed(hardening_rig, payload):
+    r = hardening_rig
+    link = r.append("item.linked", {"rel": "item", "target": "it-other"}, item="it-followup")
+    corrupt_event(r, link.id, payload=payload)
+    refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+
+
+def test_hardening_added_child_changes_successful_read(hardening_rig):
+    r = hardening_rig
+    before = r.port.hardening(r.subject, ITEM)
+    r.followup(document_id("f.py:1#x"), item="it-added")
+    after = r.port.hardening(r.subject, ITEM)
+    assert after != before, "adding an eligible child must change the hardening token"
+    assert {child for child, _ in after[1][0][2]} == {"it-followup", "it-added"}
+
+
+def test_hardening_reparented_child_refuses_next_read(hardening_rig):
+    r = hardening_rig
+    assert r.port.hardening(r.subject, ITEM)[1][0][2][0][0] == "it-followup"
+    r.append("item.created", {"type": "ticket", "title": "Other parent"}, item="it-other")
+    r.append("item.linked", {"rel": "child-of", "target": "it-other", "moved_from": ITEM},
+             item="it-followup")
+    refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+
+
+def test_hardening_removed_child_refuses_next_read(hardening_rig):
+    import sqlite3
+    r = hardening_rig
+    assert r.port.hardening(r.subject, ITEM)[1][0][2][0][0] == "it-followup"
+    # The ledger is append-only; simulate a removed child in this scratch database.
+    with sqlite3.connect(r.db) as conn:
+        triggers = conn.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='events'").fetchall()
+        for (name,) in triggers:
+            conn.execute('DROP TRIGGER "' + name.replace('"', '""') + '"')
+        conn.execute("DELETE FROM events WHERE item_id=?", ("it-followup",))
+    refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+
+
+def test_hardening_child_identifying_this_pr_after_read_refuses(hardening_rig):
+    r = hardening_rig
+    assert r.port.hardening(r.subject, ITEM)[1][0][2][0][0] == "it-followup"
+    r.append("item.linked", {"rel": "url", "target": r.subject.url}, item="it-followup")
+    refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+
+
 def test_round_cap_covers_earlier_heads_and_exact_pr(ledger_rig):
     r = ledger_rig
     prior = None

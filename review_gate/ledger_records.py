@@ -338,6 +338,9 @@ class LedgerRecords:
         from .receipt_document import derive_document, has_repeats, parse_document
         from .receipt_writer import stored_peers
         with self._open() as lg:
+            pull_request = ledger_module("receipts")._pull_request
+            schema = ledger_module("schema")
+            wanted = (*subject.repo.casefold().split("/"), subject.number)
             verified_documents = {}
             counted = self._deciding(lg, subject, item, verified_documents=verified_documents)
             evidence = []
@@ -366,8 +369,25 @@ class LedgerRecords:
                         if child == item or child in subject.items:
                             continue
                         created = lg.events(item_id=child, kind="item.created")[0]
-                        if created.payload.get("source") == source and self._parent(lg, child) == item:
-                            matches.append((child, tuple(_identity(e) for e in lg.events(item_id=child))))
+                        if created.payload.get("source") == source:
+                            try:
+                                links = lg.events(item_id=child, kind="item.linked")
+                                for link in links:
+                                    schema.validate_payload(link.kind, link.payload, link.payload_version)
+                            except (ValueError, ledger_module("store").ChainBroken):
+                                # A damaged link cannot prove a separate follow-up.
+                                continue
+                            if any(
+                                (link.payload["rel"] in ("pr", "url")
+                                 and pull_request(link.payload["target"]) in (None, wanted))
+                                or (link.payload["rel"] == "item" and link.payload["target"] == item)
+                                for link in links
+                            ):
+                                continue
+                            parent = next((link.payload["target"] for link in reversed(links)
+                                           if link.payload["rel"] == "child-of"), None)
+                            if parent == item:
+                                matches.append((child, tuple(_identity(e) for e in lg.events(item_id=child))))
                     if not matches:
                         refuse("hardening_missing", finding_id)
                     evidence.append((finding_id, history, tuple(matches)))
