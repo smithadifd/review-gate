@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import stat
+from urllib.parse import urlsplit
 
 from .carried_root import carried_origin
 from .receipt_cells import ReceiptPeers, require_guard_patterns
@@ -344,16 +345,37 @@ class LedgerRecords:
             if len(repo_parts) != 2:
                 refuse("hardening_missing", "subject repository must name owner/repo")
             wanted = (*repo_parts, subject.number)
-            # Conservatively read bare references and common GitHub URL variants
-            # as identifying this PR, even outside the receipts' exact grammar.
+            # Conservatively identify the same PR beyond the receipts' exact
+            # grammar, without treating unrelated unparseable links as identity.
             ambiguous_pr = re.compile(
                 rf"(?:#?|{re.escape(subject.repo.casefold())}#)0*{subject.number}"
             )
-            github_pr = re.compile(
-                r"(?:https?://)?(?:(?:www\.)?github\.com/|api\.github\.com/repos/)"
-                rf"{re.escape(subject.repo.casefold())}/pulls?/(?P<number>[0-9]+)"
-                r"(?:\.(?:diff|patch))?(?:[/#?].*)?"
-            )
+
+            def identifies_pr(target):
+                target = target.strip().casefold()
+                if pull_request(target) == wanted or ambiguous_pr.fullmatch(target) is not None:
+                    return True
+                try:
+                    url = urlsplit(target if "://" in target or target.startswith("//") else "//" + target)
+                    host = (url.hostname or "").removeprefix("www.")
+                    if (url.scheme not in ("", "http", "https")
+                            or url.port not in (None, {"http": 80, "https": 443}.get(url.scheme))):
+                        return False
+                except ValueError:
+                    return False
+                path = url.path.split("/")[1:]
+                if host == "api.github.com" and path[:1] == ["repos"]:
+                    path = path[1:]
+                elif host != "github.com":
+                    return False
+                if (len(path) < 4 or tuple(path[:2]) != wanted[:2]
+                        or path[2] not in ("pull", "pulls")):
+                    return False
+                # Extensions, suffix segments, queries and fragments do not
+                # change the PR number; a non-default port does change identity.
+                number = path[3].partition(".")[0]
+                return number.lstrip("0") == str(subject.number)
+
             verified_documents = {}
             counted = self._deciding(lg, subject, item, verified_documents=verified_documents)
             evidence = []
@@ -394,11 +416,7 @@ class LedgerRecords:
                                 # The required parent link is structural, not self-identity.
                                 link.payload["rel"] != "child-of"
                                 and (link.payload["target"] == item
-                                     or pull_request(link.payload["target"]) == wanted
-                                     or ambiguous_pr.fullmatch(
-                                         target := link.payload["target"].strip().casefold()) is not None
-                                     or ((url := github_pr.fullmatch(target)) is not None
-                                         and url["number"].lstrip("0") == str(subject.number)))
+                                     or identifies_pr(link.payload["target"]))
                                 for link in links
                             ):
                                 continue

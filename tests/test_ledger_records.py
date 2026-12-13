@@ -314,6 +314,49 @@ def test_hardening_common_pr_url_in_any_link_type_refuses(hardening_rig, rel, ta
     refused("hardening_missing", r.port.hardening, r.subject, ITEM)
 
 
+@pytest.mark.parametrize("target", [
+    "https://github.com/{repo}/pull/{number}.json",
+    "https://GITHUB.COM/{repo}/pull/{number}.json",
+    "https://www.github.com/{repo}/pull/{number}.json",
+    "http://github.com:80/{repo}/pull/{number}.json",
+    "https://github.com:443/{repo}/pull/{number}",
+    "https://github.com/{repo}/pull/{number}.diff",
+    "https://github.com/{repo}/pull/{number}.patch",
+    "https://github.com/{repo}/pull/{number}/files",
+    "https://github.com/{repo}/pull/{number}/commits",
+    "https://api.github.com/repos/{repo}/pulls/{number}.json",
+    "{repo}#{number}",
+    "https://github.com/{upper_repo}/pull/{number}.json",
+    "https://github.com/{repo}/pull/{number}.json?diff=split#discussion",
+    "github.com/{repo}/pull/{number}.json",
+    "#{number}",
+    "{number}",
+], ids=["json", "host-case", "www", "http-port", "https-port", "diff", "patch",
+        "files", "commits", "api", "short", "repo-case", "query-fragment", "schemeless",
+        "bare-hash", "bare-number"])
+def test_hardening_parsed_pr_identity_refuses(hardening_rig, target):
+    r = hardening_rig
+    target = target.format(repo=r.subject.repo, upper_repo=r.subject.repo.upper(), number=r.subject.number)
+    r.append("item.linked", {"rel": "url", "target": target}, item="it-followup")
+    refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+
+
+@pytest.mark.parametrize("target", [
+    "https://example.com/design/notes",
+    "https://github.com/{repo}/issues/{number}",
+    "https://github.com/elsewhere/widget/pull/{number}.json",
+    "https://github.com/{repo}/pull/{other}.json",
+    "https://github.com:8443/{repo}/pull/{number}",
+    "http://github.com:8443/{repo}/pull/{number}",
+], ids=["doc", "issue", "other-repo", "other-number", "https-nondefault-port", "http-nondefault-port"])
+def test_hardening_unrelated_parsed_link_still_covers(hardening_rig, target):
+    r = hardening_rig
+    target = target.format(repo=r.subject.repo, number=r.subject.number, other=r.subject.number + 1)
+    r.append("item.linked", {"rel": "url", "target": target}, item="it-followup")
+    evidence = r.port.hardening(r.subject, ITEM)[1]
+    assert [child for child, _ in evidence[0][2]] == ["it-followup"]
+
+
 @pytest.mark.parametrize("other", ["repository", "number", "issue"])
 @pytest.mark.parametrize("target", [
     "http://github.com/{repo}/{kind}/{number}",
