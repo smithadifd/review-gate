@@ -357,6 +357,111 @@ def test_hardening_unrelated_parsed_link_still_covers(hardening_rig, target):
     assert [child for child, _ in evidence[0][2]] == ["it-followup"]
 
 
+@pytest.mark.parametrize("target,identifies", [
+    pytest.param("https://github.com/octo/widget/pull/7", True, id="row-01"),
+    pytest.param("http://github.com/octo/widget/pull/7", True, id="row-02"),
+    pytest.param("github.com/octo/widget/pull/7", True, id="row-03"),
+    pytest.param("//github.com/octo/widget/pull/7", True, id="row-04"),
+    pytest.param("ftp://github.com/octo/widget/pull/7", False, id="row-05"),
+    pytest.param("git+https://github.com/octo/widget/pull/7", False, id="row-06"),
+    pytest.param("prefix/https://github.com/octo/widget/pull/7", False, id="row-07"),
+    pytest.param("github.com/octo/widget/pull/7?from=https://example.com", True, id="row-08"),
+    pytest.param("github.com/octo/widget/pull/7#see://x", True, id="row-09"),
+    pytest.param("www.github.com/octo/widget/pull/7?next=http://x", True, id="row-10"),
+    pytest.param("https://github.com/octo/widget/pull/7?from=https://example.com", True, id="row-11"),
+    pytest.param("https://github.com/octo/widget/pull/7#see://x", True, id="row-12"),
+    pytest.param("https://github.com:80/octo/widget/pull/7", False, id="row-13"),
+    pytest.param("https://github.com:443/octo/widget/pull/7", True, id="row-14"),
+    pytest.param("https://github.com:8443/octo/widget/pull/7", False, id="row-15"),
+    pytest.param("http://github.com:80/octo/widget/pull/7", True, id="row-16"),
+    pytest.param("http://github.com:443/octo/widget/pull/7", False, id="row-17"),
+    pytest.param("http://github.com:8443/octo/widget/pull/7", False, id="row-18"),
+    pytest.param("github.com:80/octo/widget/pull/7", True, id="row-19"),
+    pytest.param("github.com:443/octo/widget/pull/7", True, id="row-20"),
+    pytest.param("github.com:8443/octo/widget/pull/7", False, id="row-21"),
+    pytest.param("//github.com:443/octo/widget/pull/7", True, id="row-22"),
+    pytest.param("https://github.com./octo/widget/pull/7", True, id="row-23"),
+    pytest.param("github.com./octo/widget/pull/7", True, id="row-24"),
+    pytest.param("https://www.github.com./octo/widget/pull/7", True, id="row-25"),
+    pytest.param("https://GITHUB.COM/octo/widget/pull/7", True, id="row-26"),
+    pytest.param("https://www.github.com/octo/widget/pull/7", True, id="row-27"),
+    pytest.param("https://gist.github.com/octo/widget/pull/7", False, id="row-28"),
+    pytest.param("https://github.com.example.com/octo/widget/pull/7", False, id="row-29"),
+    pytest.param("https://user@github.com/octo/widget/pull/7", True, id="row-30"),
+    pytest.param("https://user:pw@github.com/octo/widget/pull/7", True, id="row-31"),
+    pytest.param("user@github.com/octo/widget/pull/7", True, id="row-32"),
+    pytest.param("user:pw@github.com/octo/widget/pull/7", True, id="row-33"),
+    pytest.param("https://github.com@evil.example/octo/widget/pull/7", False, id="row-34"),
+    pytest.param("https://github.com/%6Fcto/widget/pull/7", True, id="row-35"),
+    pytest.param("https://github.com/octo/%77idget/pull/7", True, id="row-36"),
+    pytest.param("https://github.com/octo/widget/%70ull/7", True, id="row-37"),
+    pytest.param("https://github.com/octo/widget/pull/%37", True, id="row-38"),
+    pytest.param("https://github.com/octo%2Fwidget/pull/7", False, id="row-39"),
+    pytest.param("https://github.com/octo/widget/pull/7%2Ffiles", False, id="row-40"),
+    pytest.param("https://github.com/octo/widget/pull/%2537", False, id="row-41"),
+    pytest.param("https://github.com/octo/widget/pull/7/", True, id="row-42"),
+    pytest.param("https://github.com/octo/widget/pull/7/files", True, id="row-43"),
+    pytest.param("https://github.com/octo/widget/pull/7/commits/abc", True, id="row-44"),
+    pytest.param("https://github.com/octo/widget/pull/7.json", True, id="row-45"),
+    pytest.param("https://github.com/octo/widget/pull/7.diff", True, id="row-46"),
+    pytest.param("https://github.com/octo/widget/pull/7.patch", True, id="row-47"),
+    pytest.param("https://github.com/octo/widget/pull/7#discussion_r1", True, id="row-48"),
+    pytest.param("https://github.com/octo/widget/pull/7?x=1", True, id="row-49"),
+    pytest.param("https://github.com/octo/widget/pull/7.json?x=1#discussion_r1", True, id="row-50"),
+    pytest.param("https://api.github.com/repos/octo/widget/pulls/7", True, id="row-51"),
+    pytest.param("https://api.github.com/repos/octo/widget/pulls/7.json", True, id="row-52"),
+    pytest.param("octo/widget#7", True, id="row-53"),
+    pytest.param("#7", True, id="row-54"),
+    pytest.param("7", True, id="row-55"),
+    pytest.param("OCTO/WIDGET#7", True, id="row-56"),
+    pytest.param("https://github.com/OCTO/WIDGET/pull/7", True, id="row-57"),
+    pytest.param("HTTPS://WWW.GITHUB.COM/OCTO/WIDGET/PULL/7.PATCH", True, id="row-58"),
+    pytest.param("octo/widget#007", True, id="row-59"),
+    pytest.param("https://github.com/octo/widget/pull/007", True, id="row-60"),
+    pytest.param("https://github.com/octo/widget/pull/70", False, id="row-61"),
+    pytest.param("https://github.com/octo/widget/pull/7x", False, id="row-62"),
+    pytest.param("https://github.com/octo/widget/pull/7x.json", False, id="row-63"),
+    pytest.param("https://github.com/octo/widget/pull/8", False, id="row-64"),
+    pytest.param("https://github.com/other/widget/pull/7", False, id="row-65"),
+    pytest.param("other/widget#7", False, id="row-66"),
+    pytest.param("#8", False, id="row-67"),
+    pytest.param("https://github.com/octo/widget/issues/7", False, id="row-68"),
+    pytest.param("https://example.com/design/notes", False, id="row-69"),
+    pytest.param("https://github.com/octo/widget", False, id="row-70"),
+    pytest.param("octo/widget#", False, id="row-71"),
+    pytest.param(" https://github.com/octo/widget/pull/7", True, id="row-72"),
+    pytest.param("https://github.com/octo/widget/pull/7 ", True, id="row-73"),
+    pytest.param("  #7\t", True, id="row-74"),
+    pytest.param("", False, id="row-75"),
+    pytest.param(None, False, id="row-76"),
+    pytest.param("   ", False, id="row-77"),
+    pytest.param("https://[github.com/octo/widget/pull/7", False, id="row-78"),
+    pytest.param("https://github.com:99999/octo/widget/pull/7", False, id="row-79"),
+    pytest.param("https://github.com:abc/octo/widget/pull/7", False, id="row-80"),
+    pytest.param("github.com:99999/octo/widget/pull/7", False, id="row-81"),
+    pytest.param("github.com:abc/octo/widget/pull/7", False, id="row-82"),
+    pytest.param("http://github.com/octo/widget/pulls/7", True, id="row-83"),
+    pytest.param("https://api.github.com/octo/widget/pulls/7", False, id="row-84"),
+    pytest.param("#007", True, id="row-85"),
+    pytest.param("octo/widget#70", False, id="row-86"),
+    pytest.param("https://github.com/octo/widget/pull/7.xyz", True, id="row-87"),
+])
+def test_hardening_pr_identity_contract(hardening_rig, target, identifies):
+    r = hardening_rig
+    if target is None or target == "":
+        # Rows 75–76 have no identity, but invalid evidence refuses before matching.
+        link = r.append("item.linked", {"rel": "url", "target": "it-other"}, item="it-followup")
+        corrupt_event(r, link.id, payload={"rel": "url", "target": target})
+        refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+    else:
+        r.append("item.linked", {"rel": "url", "target": target}, item="it-followup")
+        if identifies:
+            refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+        else:
+            evidence = r.port.hardening(r.subject, ITEM)[1]
+            assert [child for child, _ in evidence[0][2]] == ["it-followup"]
+
+
 @pytest.mark.parametrize("other", ["repository", "number", "issue"])
 @pytest.mark.parametrize("target", [
     "http://github.com/{repo}/{kind}/{number}",

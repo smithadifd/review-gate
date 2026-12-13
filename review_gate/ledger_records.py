@@ -350,20 +350,27 @@ class LedgerRecords:
             ambiguous_pr = re.compile(
                 rf"(?:#?|{re.escape(subject.repo.casefold())}#)0*{subject.number}"
             )
+            ports = {"": (None, 80, 443), "http": (None, 80), "https": (None, 443)}
+            unreserved = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
 
             def identifies_pr(target):
                 target = target.strip().casefold()
                 if pull_request(target) == wanted or ambiguous_pr.fullmatch(target) is not None:
                     return True
                 try:
-                    url = urlsplit(target if "://" in target or target.startswith("//") else "//" + target)
-                    host = (url.hostname or "").removeprefix("www.")
-                    if (url.scheme not in ("", "http", "https")
-                            or url.port not in (None, {"http": 80, "https": 443}.get(url.scheme))):
+                    has_scheme = re.match(r"[a-z][a-z0-9+.-]*://", target) is not None
+                    url = urlsplit(target if has_scheme or target.startswith("//") else "//" + target)
+                    if url.port not in ports.get(url.scheme, ()):
                         return False
                 except ValueError:
                     return False
-                path = url.path.split("/")[1:]
+                host = (url.hostname or "").removesuffix(".").removeprefix("www.")
+                # Decode unreserved path escapes once; encoded separators stay encoded.
+                path = re.sub(
+                    r"%([0-9a-f]{2})",
+                    lambda match: decoded if (decoded := chr(int(match[1], 16))) in unreserved else match[0],
+                    url.path,
+                ).casefold().split("/")[1:]
                 if host == "api.github.com" and path[:1] == ["repos"]:
                     path = path[1:]
                 elif host != "github.com":
@@ -372,7 +379,7 @@ class LedgerRecords:
                         or path[2] not in ("pull", "pulls")):
                     return False
                 # Extensions, suffix segments, queries and fragments do not
-                # change the PR number; a non-default port does change identity.
+                # change the PR number; only the scheme's default ports count.
                 number = path[3].partition(".")[0]
                 return number.lstrip("0") == str(subject.number)
 
