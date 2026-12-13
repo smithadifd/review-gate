@@ -307,9 +307,49 @@ def test_hardening_child_identifying_another_pr_still_covers(hardening_rig, rel,
 
 
 @pytest.mark.parametrize("rel", ["pr", "url"])
+@pytest.mark.parametrize("target", [
+    "https://example.com/design/notes",
+    "https://github.com/elsewhere/widget/issues/3",
+    "https://github.com/{repo}/issues/{number}",
+    "#999", "999",
+    "https://github.com/{repo}/pull/{other}",
+    "https://github.com/{repo}/pull/{other}/files",
+    "https://github.com/{repo}/pull/{other}#discussion",
+    "https://github.com/{repo}/pull/{other}?diff=split",
+    "https://github.com/elsewhere/widget/pull/{number}/files",
+    "https://github.com/elsewhere/widget/pull/{number}/",
+    # An incomplete qualified reference names no PR, so it is not an identity.
+    "{repo}#",
+])
+def test_hardening_unrelated_child_link_still_covers(hardening_rig, rel, target):
+    r = hardening_rig
+    target = target.format(repo=r.subject.repo, number=r.subject.number, other=r.subject.number + 1)
+    r.append("item.linked", {"rel": rel, "target": target}, item="it-followup")
+    evidence = r.port.hardening(r.subject, ITEM)[1]
+    assert [child for child, _ in evidence[0][2]] == ["it-followup"]
+
+
+@pytest.mark.parametrize("rel", ["pr", "url"])
+@pytest.mark.parametrize("target", [
+    "{number}", "{url}/files", "{url}#discussion", "{url}?diff=split",
+])
+def test_hardening_same_number_ambiguous_child_link_refuses(hardening_rig, rel, target):
+    r = hardening_rig
+    target = target.format(number=r.subject.number, url=r.subject.url)
+    r.append("item.linked", {"rel": rel, "target": target}, item="it-followup")
+    refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+
+
+@pytest.mark.parametrize("repo", ["widget", "org/team/widget", ""])
+def test_hardening_invalid_subject_repository_refuses(hardening_rig, repo):
+    r = hardening_rig
+    refused("hardening_missing", r.port.hardening, replace(r.subject, repo=repo), ITEM)
+
+
+@pytest.mark.parametrize("rel", ["pr", "url"])
 @pytest.mark.parametrize("form", [
     "trailing-space", "leading-space", "trailing-slash", "bare-number",
-    "missing-number", "zero-padded", "wrong-host-case",
+    "zero-padded", "wrong-host-case",
 ])
 def test_hardening_ambiguous_child_identity_fails_closed(hardening_rig, rel, form):
     r = hardening_rig
@@ -318,7 +358,6 @@ def test_hardening_ambiguous_child_identity_fails_closed(hardening_rig, rel, for
         "leading-space": " " + r.subject.url,
         "trailing-slash": r.subject.url + "/",
         "bare-number": f"#{r.subject.number}",
-        "missing-number": f"{r.subject.repo}#",
         "zero-padded": f"{r.subject.repo}#0{r.subject.number}",
         "wrong-host-case": r.subject.url.replace("github.com", "GITHUB.COM"),
     }[form]

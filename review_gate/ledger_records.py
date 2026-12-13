@@ -340,7 +340,16 @@ class LedgerRecords:
         with self._open() as lg:
             pull_request = ledger_module("receipts")._pull_request
             schema = ledger_module("schema")
-            wanted = (*subject.repo.casefold().split("/"), subject.number)
+            repo_parts = subject.repo.casefold().split("/")
+            if len(repo_parts) != 2:
+                refuse("hardening_missing", "subject repository must name owner/repo")
+            wanted = (*repo_parts, subject.number)
+            # Conservatively treat same-number near misses as identifying this PR:
+            # bare references, whitespace/padding/case variants, and URL suffixes.
+            ambiguous_pr = re.compile(
+                rf"(?:#?0*{subject.number}|{re.escape(subject.repo.casefold())}#0*{subject.number}|"
+                rf"https://github\.com/{re.escape(subject.repo.casefold())}/pull/0*{subject.number}(?:[/#?].*)?)"
+            )
             verified_documents = {}
             counted = self._deciding(lg, subject, item, verified_documents=verified_documents)
             evidence = []
@@ -379,7 +388,9 @@ class LedgerRecords:
                                 continue
                             if any(
                                 (link.payload["rel"] in ("pr", "url")
-                                 and pull_request(link.payload["target"]) in (None, wanted))
+                                 and ((identity := pull_request(link.payload["target"])) == wanted
+                                      or (identity is None
+                                          and ambiguous_pr.fullmatch(link.payload["target"].strip().casefold()) is not None)))
                                 or (link.payload["rel"] == "item" and link.payload["target"] == item)
                                 for link in links
                             ):
