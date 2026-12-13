@@ -261,6 +261,361 @@ def test_hardening_needs_exact_current_child_not_closing_item(ledger_rig):
     refused("hardening_missing", r.port.hardening, replace(r.subject, items=(ITEM, "it-followup")), ITEM)
 
 
+@pytest.fixture
+def hardening_rig(ledger_rig):
+    r = ledger_rig
+    r.documented_receipt(findings=[{"id": "f.py:1#x", "cell": "harden"}])
+    r.documented_receipt("claude")
+    r.followup(document_id("f.py:1#x"))
+    return r
+
+
+@pytest.mark.parametrize("rel,form", [
+    ("pr", "url"), ("pr", "qualified"), ("url", "url"), ("url", "qualified"),
+    ("item", "alias"),
+])
+@pytest.mark.parametrize("upper", [False, True])
+def test_hardening_excludes_child_identifying_this_pr(hardening_rig, rel, form, upper):
+    r = hardening_rig
+    repo = r.subject.repo.upper() if upper else r.subject.repo
+    target = (f"https://github.com/{repo}/pull/{r.subject.number}" if form == "url"
+              else f"{repo}#{r.subject.number}" if form == "qualified" else ITEM)
+    r.append("item.linked", {"rel": rel, "target": target}, item="it-followup")
+    refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+
+
+@pytest.mark.parametrize("rel", ["url", "pr", "blocks", "duplicate-of", "item"])
+def test_hardening_item_alias_in_any_link_type_refuses(hardening_rig, rel):
+    r = hardening_rig
+    r.append("item.linked", {"rel": rel, "target": ITEM}, item="it-followup")
+    refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+
+
+@pytest.mark.parametrize("rel", ["url", "pr", "blocks", "duplicate-of", "item"])
+@pytest.mark.parametrize("target", [
+    "http://github.com/{repo}/pull/{number}",
+    "https://www.github.com/{repo}/pull/{number}",
+    "github.com/{repo}/pull/{number}",
+    "https://github.com/{repo}/pull/{number}.diff",
+    "https://github.com/{repo}/pull/{number}.patch",
+    "https://api.github.com/repos/{repo}/pulls/{number}",
+    "https://api.github.com/repos/{repo}/pulls/{number}?diff=split",
+    "https://www.github.com/{repo}/pull/{number}#discussion",
+    "github.com/{repo}/pull/{number}/files",
+    "https://api.github.com/repos/{repo}/pulls/{number}/",
+    "http://github.com/{repo}/pulls/{number}",
+    "HTTPS://WWW.GITHUB.COM/{repo}/PULL/{number}.PATCH",
+], ids=["http", "www", "schemeless", "diff", "patch", "api", "api-query",
+        "www-fragment", "schemeless-files", "api-slash", "pulls", "uppercase"])
+def test_hardening_common_pr_url_in_any_link_type_refuses(hardening_rig, rel, target):
+    r = hardening_rig
+    target = target.format(repo=r.subject.repo, number=r.subject.number)
+    r.append("item.linked", {"rel": rel, "target": target}, item="it-followup")
+    refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+
+
+@pytest.mark.parametrize("target", [
+    "https://github.com/{repo}/pull/{number}.json",
+    "https://GITHUB.COM/{repo}/pull/{number}.json",
+    "https://www.github.com/{repo}/pull/{number}.json",
+    "http://github.com:80/{repo}/pull/{number}.json",
+    "https://github.com:443/{repo}/pull/{number}",
+    "https://github.com/{repo}/pull/{number}.diff",
+    "https://github.com/{repo}/pull/{number}.patch",
+    "https://github.com/{repo}/pull/{number}/files",
+    "https://github.com/{repo}/pull/{number}/commits",
+    "https://api.github.com/repos/{repo}/pulls/{number}.json",
+    "{repo}#{number}",
+    "https://github.com/{upper_repo}/pull/{number}.json",
+    "https://github.com/{repo}/pull/{number}.json?diff=split#discussion",
+    "github.com/{repo}/pull/{number}.json",
+    "#{number}",
+    "{number}",
+], ids=["json", "host-case", "www", "http-port", "https-port", "diff", "patch",
+        "files", "commits", "api", "short", "repo-case", "query-fragment", "schemeless",
+        "bare-hash", "bare-number"])
+def test_hardening_parsed_pr_identity_refuses(hardening_rig, target):
+    r = hardening_rig
+    target = target.format(repo=r.subject.repo, upper_repo=r.subject.repo.upper(), number=r.subject.number)
+    r.append("item.linked", {"rel": "url", "target": target}, item="it-followup")
+    refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+
+
+@pytest.mark.parametrize("target", [
+    "https://example.com/design/notes",
+    "https://github.com/{repo}/issues/{number}",
+    "https://github.com/elsewhere/widget/pull/{number}.json",
+    "https://github.com/{repo}/pull/{other}.json",
+    "https://github.com:8443/{repo}/pull/{number}",
+    "http://github.com:8443/{repo}/pull/{number}",
+], ids=["doc", "issue", "other-repo", "other-number", "https-nondefault-port", "http-nondefault-port"])
+def test_hardening_unrelated_parsed_link_still_covers(hardening_rig, target):
+    r = hardening_rig
+    target = target.format(repo=r.subject.repo, number=r.subject.number, other=r.subject.number + 1)
+    r.append("item.linked", {"rel": "url", "target": target}, item="it-followup")
+    evidence = r.port.hardening(r.subject, ITEM)[1]
+    assert [child for child, _ in evidence[0][2]] == ["it-followup"]
+
+
+@pytest.mark.parametrize("target,identifies", [
+    pytest.param("https://github.com/octo/widget/pull/7", True, id="row-01"),
+    pytest.param("http://github.com/octo/widget/pull/7", True, id="row-02"),
+    pytest.param("github.com/octo/widget/pull/7", True, id="row-03"),
+    pytest.param("//github.com/octo/widget/pull/7", True, id="row-04"),
+    pytest.param("ftp://github.com/octo/widget/pull/7", False, id="row-05"),
+    pytest.param("git+https://github.com/octo/widget/pull/7", False, id="row-06"),
+    pytest.param("prefix/https://github.com/octo/widget/pull/7", False, id="row-07"),
+    pytest.param("github.com/octo/widget/pull/7?from=https://example.com", True, id="row-08"),
+    pytest.param("github.com/octo/widget/pull/7#see://x", True, id="row-09"),
+    pytest.param("www.github.com/octo/widget/pull/7?next=http://x", True, id="row-10"),
+    pytest.param("https://github.com/octo/widget/pull/7?from=https://example.com", True, id="row-11"),
+    pytest.param("https://github.com/octo/widget/pull/7#see://x", True, id="row-12"),
+    pytest.param("https://github.com:80/octo/widget/pull/7", False, id="row-13"),
+    pytest.param("https://github.com:443/octo/widget/pull/7", True, id="row-14"),
+    pytest.param("https://github.com:8443/octo/widget/pull/7", False, id="row-15"),
+    pytest.param("http://github.com:80/octo/widget/pull/7", True, id="row-16"),
+    pytest.param("http://github.com:443/octo/widget/pull/7", False, id="row-17"),
+    pytest.param("http://github.com:8443/octo/widget/pull/7", False, id="row-18"),
+    pytest.param("github.com:80/octo/widget/pull/7", True, id="row-19"),
+    pytest.param("github.com:443/octo/widget/pull/7", True, id="row-20"),
+    pytest.param("github.com:8443/octo/widget/pull/7", False, id="row-21"),
+    pytest.param("//github.com:443/octo/widget/pull/7", True, id="row-22"),
+    pytest.param("https://github.com./octo/widget/pull/7", True, id="row-23"),
+    pytest.param("github.com./octo/widget/pull/7", True, id="row-24"),
+    pytest.param("https://www.github.com./octo/widget/pull/7", True, id="row-25"),
+    pytest.param("https://GITHUB.COM/octo/widget/pull/7", True, id="row-26"),
+    pytest.param("https://www.github.com/octo/widget/pull/7", True, id="row-27"),
+    pytest.param("https://gist.github.com/octo/widget/pull/7", False, id="row-28"),
+    pytest.param("https://github.com.example.com/octo/widget/pull/7", False, id="row-29"),
+    pytest.param("https://user@github.com/octo/widget/pull/7", True, id="row-30"),
+    pytest.param("https://user:pw@github.com/octo/widget/pull/7", True, id="row-31"),
+    pytest.param("user@github.com/octo/widget/pull/7", True, id="row-32"),
+    pytest.param("user:pw@github.com/octo/widget/pull/7", True, id="row-33"),
+    pytest.param("https://github.com@evil.example/octo/widget/pull/7", False, id="row-34"),
+    pytest.param("https://github.com/%6Fcto/widget/pull/7", True, id="row-35"),
+    pytest.param("https://github.com/octo/%77idget/pull/7", True, id="row-36"),
+    pytest.param("https://github.com/octo/widget/%70ull/7", True, id="row-37"),
+    pytest.param("https://github.com/octo/widget/pull/%37", True, id="row-38"),
+    pytest.param("https://github.com/octo%2Fwidget/pull/7", False, id="row-39"),
+    pytest.param("https://github.com/octo/widget/pull/7%2Ffiles", False, id="row-40"),
+    pytest.param("https://github.com/octo/widget/pull/%2537", False, id="row-41"),
+    pytest.param("https://github.com/octo/widget/pull/7/", True, id="row-42"),
+    pytest.param("https://github.com/octo/widget/pull/7/files", True, id="row-43"),
+    pytest.param("https://github.com/octo/widget/pull/7/commits/abc", True, id="row-44"),
+    pytest.param("https://github.com/octo/widget/pull/7.json", True, id="row-45"),
+    pytest.param("https://github.com/octo/widget/pull/7.diff", True, id="row-46"),
+    pytest.param("https://github.com/octo/widget/pull/7.patch", True, id="row-47"),
+    pytest.param("https://github.com/octo/widget/pull/7#discussion_r1", True, id="row-48"),
+    pytest.param("https://github.com/octo/widget/pull/7?x=1", True, id="row-49"),
+    pytest.param("https://github.com/octo/widget/pull/7.json?x=1#discussion_r1", True, id="row-50"),
+    pytest.param("https://api.github.com/repos/octo/widget/pulls/7", True, id="row-51"),
+    pytest.param("https://api.github.com/repos/octo/widget/pulls/7.json", True, id="row-52"),
+    pytest.param("octo/widget#7", True, id="row-53"),
+    pytest.param("#7", True, id="row-54"),
+    pytest.param("7", True, id="row-55"),
+    pytest.param("OCTO/WIDGET#7", True, id="row-56"),
+    pytest.param("https://github.com/OCTO/WIDGET/pull/7", True, id="row-57"),
+    pytest.param("HTTPS://WWW.GITHUB.COM/OCTO/WIDGET/PULL/7.PATCH", True, id="row-58"),
+    pytest.param("octo/widget#007", True, id="row-59"),
+    pytest.param("https://github.com/octo/widget/pull/007", True, id="row-60"),
+    pytest.param("https://github.com/octo/widget/pull/70", False, id="row-61"),
+    pytest.param("https://github.com/octo/widget/pull/7x", False, id="row-62"),
+    pytest.param("https://github.com/octo/widget/pull/7x.json", False, id="row-63"),
+    pytest.param("https://github.com/octo/widget/pull/8", False, id="row-64"),
+    pytest.param("https://github.com/other/widget/pull/7", False, id="row-65"),
+    pytest.param("other/widget#7", False, id="row-66"),
+    pytest.param("#8", False, id="row-67"),
+    pytest.param("https://github.com/octo/widget/issues/7", False, id="row-68"),
+    pytest.param("https://example.com/design/notes", False, id="row-69"),
+    pytest.param("https://github.com/octo/widget", False, id="row-70"),
+    pytest.param("octo/widget#", False, id="row-71"),
+    pytest.param(" https://github.com/octo/widget/pull/7", True, id="row-72"),
+    pytest.param("https://github.com/octo/widget/pull/7 ", True, id="row-73"),
+    pytest.param("  #7\t", True, id="row-74"),
+    pytest.param("", False, id="row-75"),
+    pytest.param(None, False, id="row-76"),
+    pytest.param("   ", False, id="row-77"),
+    pytest.param("https://[github.com/octo/widget/pull/7", False, id="row-78"),
+    pytest.param("https://github.com:99999/octo/widget/pull/7", False, id="row-79"),
+    pytest.param("https://github.com:abc/octo/widget/pull/7", False, id="row-80"),
+    pytest.param("github.com:99999/octo/widget/pull/7", False, id="row-81"),
+    pytest.param("github.com:abc/octo/widget/pull/7", False, id="row-82"),
+    pytest.param("http://github.com/octo/widget/pulls/7", True, id="row-83"),
+    pytest.param("https://api.github.com/octo/widget/pulls/7", False, id="row-84"),
+    pytest.param("#007", True, id="row-85"),
+    pytest.param("octo/widget#70", False, id="row-86"),
+    pytest.param("https://github.com/octo/widget/pull/7.xyz", True, id="row-87"),
+])
+def test_hardening_pr_identity_contract(hardening_rig, target, identifies):
+    r = hardening_rig
+    if target is None or target == "":
+        # Rows 75–76 have no identity, but invalid evidence refuses before matching.
+        link = r.append("item.linked", {"rel": "url", "target": "it-other"}, item="it-followup")
+        corrupt_event(r, link.id, payload={"rel": "url", "target": target})
+        refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+    else:
+        r.append("item.linked", {"rel": "url", "target": target}, item="it-followup")
+        if identifies:
+            refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+        else:
+            evidence = r.port.hardening(r.subject, ITEM)[1]
+            assert [child for child, _ in evidence[0][2]] == ["it-followup"]
+
+
+@pytest.mark.parametrize("other", ["repository", "number", "issue"])
+@pytest.mark.parametrize("target", [
+    "http://github.com/{repo}/{kind}/{number}",
+    "https://www.github.com/{repo}/{kind}/{number}",
+    "github.com/{repo}/{kind}/{number}",
+    "https://github.com/{repo}/{kind}/{number}.diff",
+    "https://github.com/{repo}/{kind}/{number}.patch",
+    "https://api.github.com/repos/{repo}/{kinds}/{number}",
+], ids=["http", "www", "schemeless", "diff", "patch", "api"])
+def test_hardening_unrelated_common_pr_url_still_covers(hardening_rig, other, target):
+    r = hardening_rig
+    target = target.format(
+        repo="elsewhere/widget" if other == "repository" else r.subject.repo,
+        number=r.subject.number + 1 if other == "number" else r.subject.number,
+        kind="issues" if other == "issue" else "pull",
+        kinds="issues" if other == "issue" else "pulls",
+    )
+    r.append("item.linked", {"rel": "url", "target": target}, item="it-followup")
+    evidence = r.port.hardening(r.subject, ITEM)[1]
+    assert [child for child, _ in evidence[0][2]] == ["it-followup"]
+
+
+def test_hardening_legitimate_child_still_covers_same_finding(hardening_rig):
+    r = hardening_rig
+    r.append("item.linked", {"rel": "url", "target": r.subject.url}, item="it-followup")
+    r.followup(document_id("f.py:1#x"), item="it-legitimate")
+    evidence = r.port.hardening(r.subject, ITEM)[1]
+    assert [child for child, _ in evidence[0][2]] == ["it-legitimate"]
+
+
+@pytest.mark.parametrize("rel", ["pr", "url"])
+@pytest.mark.parametrize("other", ["repository", "number"])
+@pytest.mark.parametrize("form", ["url", "qualified"])
+def test_hardening_child_identifying_another_pr_still_covers(hardening_rig, rel, other, form):
+    r = hardening_rig
+    repo = "elsewhere/widget" if other == "repository" else r.subject.repo
+    number = r.subject.number + 1 if other == "number" else r.subject.number
+    target = (f"https://github.com/{repo}/pull/{number}" if form == "url"
+              else f"{repo}#{number}")
+    r.append("item.linked", {"rel": rel, "target": target}, item="it-followup")
+    evidence = r.port.hardening(r.subject, ITEM)[1]
+    assert [child for child, _ in evidence[0][2]] == ["it-followup"]
+
+
+@pytest.mark.parametrize("rel", ["pr", "url"])
+@pytest.mark.parametrize("target", [
+    "https://example.com/design/notes",
+    "https://github.com/elsewhere/widget/issues/3",
+    "https://github.com/{repo}/issues/{number}",
+    "#999", "999",
+    "https://github.com/{repo}/pull/{other}",
+    "https://github.com/{repo}/pull/{other}/files",
+    "https://github.com/{repo}/pull/{other}#discussion",
+    "https://github.com/{repo}/pull/{other}?diff=split",
+    "https://github.com/elsewhere/widget/pull/{number}/files",
+    "https://github.com/elsewhere/widget/pull/{number}/",
+    # An incomplete qualified reference names no PR, so it is not an identity.
+    "{repo}#",
+])
+def test_hardening_unrelated_child_link_still_covers(hardening_rig, rel, target):
+    r = hardening_rig
+    target = target.format(repo=r.subject.repo, number=r.subject.number, other=r.subject.number + 1)
+    r.append("item.linked", {"rel": rel, "target": target}, item="it-followup")
+    evidence = r.port.hardening(r.subject, ITEM)[1]
+    assert [child for child, _ in evidence[0][2]] == ["it-followup"]
+
+
+@pytest.mark.parametrize("rel", ["pr", "url"])
+@pytest.mark.parametrize("target", [
+    "{number}", "{url}/files", "{url}#discussion", "{url}?diff=split",
+])
+def test_hardening_same_number_ambiguous_child_link_refuses(hardening_rig, rel, target):
+    r = hardening_rig
+    target = target.format(number=r.subject.number, url=r.subject.url)
+    r.append("item.linked", {"rel": rel, "target": target}, item="it-followup")
+    refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+
+
+@pytest.mark.parametrize("repo", ["widget", "org/team/widget", ""])
+def test_hardening_invalid_subject_repository_refuses(hardening_rig, repo):
+    r = hardening_rig
+    refused("hardening_missing", r.port.hardening, replace(r.subject, repo=repo), ITEM)
+
+
+@pytest.mark.parametrize("rel", ["pr", "url"])
+@pytest.mark.parametrize("form", [
+    "trailing-space", "leading-space", "trailing-slash", "bare-number",
+    "zero-padded", "wrong-host-case",
+])
+def test_hardening_ambiguous_child_identity_fails_closed(hardening_rig, rel, form):
+    r = hardening_rig
+    target = {
+        "trailing-space": r.subject.url + " ",
+        "leading-space": " " + r.subject.url,
+        "trailing-slash": r.subject.url + "/",
+        "bare-number": f"#{r.subject.number}",
+        "zero-padded": f"{r.subject.repo}#0{r.subject.number}",
+        "wrong-host-case": r.subject.url.replace("github.com", "GITHUB.COM"),
+    }[form]
+    r.append("item.linked", {"rel": rel, "target": target}, item="it-followup")
+    refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+
+
+@pytest.mark.parametrize("payload", [
+    [], {}, {"rel": "pr"}, {"target": ITEM},
+    {"rel": "pr", "target": None}, {"rel": "url", "target": 7},
+    {"rel": "item", "target": ""}, {"rel": "PR", "target": ITEM},
+    {"rel": "url", "target": "elsewhere/widget#8", "extra": True},
+])
+def test_hardening_malformed_child_link_fails_closed(hardening_rig, payload):
+    r = hardening_rig
+    link = r.append("item.linked", {"rel": "item", "target": "it-other"}, item="it-followup")
+    corrupt_event(r, link.id, payload=payload)
+    refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+
+
+def test_hardening_added_child_changes_successful_read(hardening_rig):
+    r = hardening_rig
+    before = r.port.hardening(r.subject, ITEM)
+    r.followup(document_id("f.py:1#x"), item="it-added")
+    after = r.port.hardening(r.subject, ITEM)
+    assert after != before, "adding an eligible child must change the hardening token"
+    assert {child for child, _ in after[1][0][2]} == {"it-followup", "it-added"}
+
+
+def test_hardening_reparented_child_refuses_next_read(hardening_rig):
+    r = hardening_rig
+    assert r.port.hardening(r.subject, ITEM)[1][0][2][0][0] == "it-followup"
+    r.append("item.created", {"type": "ticket", "title": "Other parent"}, item="it-other")
+    r.append("item.linked", {"rel": "child-of", "target": "it-other", "moved_from": ITEM},
+             item="it-followup")
+    refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+
+
+def test_hardening_removed_child_refuses_next_read(hardening_rig):
+    import sqlite3
+    r = hardening_rig
+    assert r.port.hardening(r.subject, ITEM)[1][0][2][0][0] == "it-followup"
+    # The ledger is append-only; simulate a removed child in this scratch database.
+    with sqlite3.connect(r.db) as conn:
+        triggers = conn.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='events'").fetchall()
+        for (name,) in triggers:
+            conn.execute('DROP TRIGGER "' + name.replace('"', '""') + '"')
+        conn.execute("DELETE FROM events WHERE item_id=?", ("it-followup",))
+    refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+
+
+def test_hardening_child_identifying_this_pr_after_read_refuses(hardening_rig):
+    r = hardening_rig
+    assert r.port.hardening(r.subject, ITEM)[1][0][2][0][0] == "it-followup"
+    r.append("item.linked", {"rel": "url", "target": r.subject.url}, item="it-followup")
+    refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+
+
 def test_round_cap_covers_earlier_heads_and_exact_pr(ledger_rig):
     r = ledger_rig
     prior = None

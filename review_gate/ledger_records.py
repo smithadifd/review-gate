@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import stat
+from urllib.parse import urlsplit
 
 from .carried_root import carried_origin
 from .receipt_cells import ReceiptPeers, require_guard_patterns
@@ -338,6 +339,50 @@ class LedgerRecords:
         from .receipt_document import derive_document, has_repeats, parse_document
         from .receipt_writer import stored_peers
         with self._open() as lg:
+            pull_request = ledger_module("receipts")._pull_request
+            schema = ledger_module("schema")
+            repo_parts = subject.repo.casefold().split("/")
+            if len(repo_parts) != 2:
+                refuse("hardening_missing", "subject repository must name owner/repo")
+            wanted = (*repo_parts, subject.number)
+            # Conservatively identify the same PR beyond the receipts' exact
+            # grammar, without treating unrelated unparseable links as identity.
+            ambiguous_pr = re.compile(
+                rf"(?:#?|{re.escape(subject.repo.casefold())}#)0*{subject.number}"
+            )
+            ports = {"": (None, 80, 443), "http": (None, 80), "https": (None, 443)}
+            unreserved = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
+
+            def identifies_pr(target):
+                target = target.strip().casefold()
+                if pull_request(target) == wanted or ambiguous_pr.fullmatch(target) is not None:
+                    return True
+                try:
+                    has_scheme = re.match(r"[a-z][a-z0-9+.-]*://", target) is not None
+                    url = urlsplit(target if has_scheme or target.startswith("//") else "//" + target)
+                    if url.port not in ports.get(url.scheme, ()):
+                        return False
+                except ValueError:
+                    return False
+                host = (url.hostname or "").removesuffix(".").removeprefix("www.")
+                # Decode unreserved path escapes once; encoded separators stay encoded.
+                path = re.sub(
+                    r"%([0-9a-f]{2})",
+                    lambda match: decoded if (decoded := chr(int(match[1], 16))) in unreserved else match[0],
+                    url.path,
+                ).casefold().split("/")[1:]
+                if host == "api.github.com" and path[:1] == ["repos"]:
+                    path = path[1:]
+                elif host != "github.com":
+                    return False
+                if (len(path) < 4 or tuple(path[:2]) != wanted[:2]
+                        or path[2] not in ("pull", "pulls")):
+                    return False
+                # Extensions, suffix segments, queries and fragments do not
+                # change the PR number; only the scheme's default ports count.
+                number = path[3].partition(".")[0]
+                return number.lstrip("0") == str(subject.number)
+
             verified_documents = {}
             counted = self._deciding(lg, subject, item, verified_documents=verified_documents)
             evidence = []
@@ -366,8 +411,26 @@ class LedgerRecords:
                         if child == item or child in subject.items:
                             continue
                         created = lg.events(item_id=child, kind="item.created")[0]
-                        if created.payload.get("source") == source and self._parent(lg, child) == item:
-                            matches.append((child, tuple(_identity(e) for e in lg.events(item_id=child))))
+                        if created.payload.get("source") == source:
+                            try:
+                                links = lg.events(item_id=child, kind="item.linked")
+                                for link in links:
+                                    schema.validate_payload(link.kind, link.payload, link.payload_version)
+                            except (ValueError, ledger_module("store").ChainBroken):
+                                # A damaged link cannot prove a separate follow-up.
+                                continue
+                            if any(
+                                # The required parent link is structural, not self-identity.
+                                link.payload["rel"] != "child-of"
+                                and (link.payload["target"] == item
+                                     or identifies_pr(link.payload["target"]))
+                                for link in links
+                            ):
+                                continue
+                            parent = next((link.payload["target"] for link in reversed(links)
+                                           if link.payload["rel"] == "child-of"), None)
+                            if parent == item:
+                                matches.append((child, tuple(_identity(e) for e in lg.events(item_id=child))))
                     if not matches:
                         refuse("hardening_missing", finding_id)
                     evidence.append((finding_id, history, tuple(matches)))
