@@ -16,6 +16,9 @@ SCRIPT = ROOT / "scripts" / "check-no-person.py"
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 WORD = "zebra" + "fish"
 CLEAN_ID = ("Test Author", "author@example.invalid")
+HEAD = "abcd0123" * 5
+DIGEST = "0123cdef" * 8
+TRAILER = f"Review-Gate-Merge: merge:{WORD}/test-repo#51:{HEAD} {DIGEST}"
 # The scratch repositories carry their own allowance file: only a comment header, no rows.
 # They never copy the repository's live file, so a real row there can never read as stale in a scratch scan.
 ALLOWANCE_FIXTURE = (
@@ -262,6 +265,53 @@ def test_a_planted_word_in_a_commit_message_fails(tmp_path):
     code, output = scan(repo)
     assert code == 1
     assert ": message line 1: deny-list" in output
+
+
+def test_merge_trailer_allows_the_repository_in_history(tmp_path):
+    repo = scratch(tmp_path)
+    git(repo, "commit", "-q", "--allow-empty", "-m", f"feat: add a policy (#51)\n\n{TRAILER}")
+    code, output = scan(repo)
+    assert code == 0, output
+
+
+@pytest.mark.parametrize("line", [
+    TRAILER + "!",
+    "!" + TRAILER,
+    TRAILER.replace(HEAD, HEAD[:-1]),
+    TRAILER.replace(HEAD, HEAD + "a"),
+    TRAILER[:-1],
+    TRAILER + "a",
+    TRAILER.replace(HEAD, "A" + HEAD[1:]),
+    TRAILER[:-1] + "F",
+    TRAILER.replace(" " + DIGEST, DIGEST),
+    TRAILER.replace("Merge:", "merge:"),
+    TRAILER.replace("/", "/extra/"),
+    TRAILER.replace("#51", "#x"),
+])
+def test_malformed_merge_trailer_still_denies(tmp_path, line):
+    code, output = scan(scratch(tmp_path, message=f"feat: policy\n\n{line}"))
+    assert code == 1, "malformed trailer accepted"
+    assert ": message line 3: deny-list" in output
+
+
+def test_merge_trailer_does_not_exempt_other_lines(tmp_path):
+    message = f"fix: {WORD}\nby {WORD}\n{TRAILER}\nthanks {WORD}"
+    code, output = scan(scratch(tmp_path, message=message))
+    assert code == 1, "ordinary message lines accepted"
+    for number in (1, 2, 4):
+        assert f": message line {number}: deny-list" in output
+
+
+@pytest.mark.parametrize(("repo_name", "rule"), [
+    ("gh" + "p_" + "a" * 20, "secret shape: token"),
+    ("test.ho" + "me", "no-person shape: private-network hostname"),
+])
+def test_merge_trailer_still_checks_shapes(tmp_path, repo_name, rule):
+    line = TRAILER.replace("test-repo", repo_name)
+    code, output = scan(scratch(tmp_path, message=f"feat: policy\n\n{line}"))
+    assert code == 1, f"trailer missed {rule}"
+    assert f": message line 3: {rule}" in output
+    assert "deny-list" not in output
 
 
 def test_a_planted_word_in_an_author_identity_fails(tmp_path):

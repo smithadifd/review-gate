@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The history scan accepts the merge command's exact squash trailer even when its repository name matches the deny list. Shape and secret checks still apply.
 - Add read-only member admission and an optional train policy for the default branch to the library. The command line is unchanged.
 
 ## 0.7.0 — 2026-12-13

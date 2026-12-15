@@ -33,7 +33,8 @@ Rules, over every line:
   allowed only when the pair (the file's path, the sha256 of the lowercased
   matched text) is a row of ``scripts/no-person-allowance.tsv``. For a
   commit's author or committer identity the path is the pseudo path
-  ``:commit-identity``. A commit message has no allowance.
+  ``:commit-identity``. Commit messages have no allowance rows. Only an
+  exact squash trailer is exempt from the deny list, not the shape rules.
 - The license carve: the MIT copyright line of the root ``LICENSE`` file,
   exactly ``Copyright (c) <year> <holder>`` with the holder pinned by its
   sha256 (``LICENSE_HOLDER_SHA256``), is exempt from the deny list, once.
@@ -92,6 +93,10 @@ LICENSE_HOLDER_SHA256 = "c157acfd0136907586269d8508b72f480981d020bf98eda12b47a8a
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 _OID = re.compile(r"[0-9a-f]{40}")
 _IDENTITY = re.compile(r"(.*) <(.*)> [0-9]+ [+-][0-9]{4}")
+# Match the merge command's marker without importing the package in the standalone scan.
+_MERGE_TRAILER = re.compile(
+    r"Review-Gate-Merge: merge:[a-z0-9_.-]+/[a-z0-9_.-]+#[1-9][0-9]*:[0-9a-f]{40} [0-9a-f]{64}"
+)
 _GIT_LOCATION_ENV = frozenset({
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
@@ -326,7 +331,8 @@ def scan_history(commits: list, deny, allowed: dict, used: set) -> list:
             for rule in line_rules(identity, deny, IDENTITY_PATH, allowed, used):
                 hits.append(f"commit {short}: {role}: {rule}")
         for number, line in enumerate(message.split("\n"), 1):
-            for rule in line_rules(line, deny, None, allowed, used):
+            carve = _MERGE_TRAILER.fullmatch(line) is not None
+            for rule in line_rules(line, deny, None, allowed, used, carve=carve):
                 hits.append(f"commit {short}: message line {number}: {rule}")
     return hits
 
