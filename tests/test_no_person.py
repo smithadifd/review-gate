@@ -319,6 +319,16 @@ def test_merge_trailer_wrong_position(tmp_path, message, number):
     assert f": message line {number}: deny-list" in output
 
 
+@pytest.mark.parametrize("subject", ["", "   "], ids=["empty", "blank-spaces"])
+def test_merge_trailer_requires_nonblank_subject(tmp_path, subject):
+    repo = scratch(tmp_path)
+    message = "\n".join([subject, "", TRAILER])
+    git(repo, "commit", "-q", "--allow-empty", "--cleanup=verbatim", "-m", message)
+    code, output = scan(repo, slug=SLUG)
+    assert code == 1, "trailer with blank subject accepted"
+    assert ": message line 3: deny-list" in output
+
+
 def test_merge_trailer_duplicate(tmp_path):
     message = f"feat: policy\n\n{TRAILER}\n{TRAILER}"
     code, output = scan(scratch(tmp_path, message=message), slug=SLUG)
