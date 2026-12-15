@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The history scan exempts only this repository's slug in a single exact squash trailer on the first body line from the deny list. Shape and secret checks still apply.
 - Add read-only member admission and an optional train policy for the default branch to the library. The command line is unchanged.
 
 ## 0.7.0 — 2026-12-13
