@@ -240,7 +240,11 @@ def run(argv, *, records, gh, store_check, out, err, ci_stage=stage_ci, train_ma
 
 
 def check(argv, *, records, gh, store_check, out, err, ci_stage=stage_ci, train_main=None) -> int:
-    """Run stages 0 to 10 without writes or merging; stage 8 has ``run``'s contract."""
+    """Run stages 0 to 10 without merging; stage 8 has ``run``'s contract.
+
+    With an empty train prefix, stage 9 calls the caller's ``on_baseline``
+    if supplied. That callback may persist evidence before stage 10.
+    """
     return _run(argv, records=records, gh=gh, store_check=store_check, out=out, err=err,
                 ci_stage=ci_stage, train_main=train_main, parse_args=parse_check_args, stop_after="recheck")
 

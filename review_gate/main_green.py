@@ -55,6 +55,20 @@ tip must have none either (``main_ci_unchecked``); there is then no run to
 read. The tip T is kept for stage 10, whose base check must compare against
 this same tip.
 
+Train mode adds the train's workflow paths to stage 8's selection. It refuses
+malformed policy (``train_main_invalid``), remediation (``train_remediation_refused``)
+and no-CI grants (``train_main_no_ci_refused``). T must match the base or
+the last landed commit (``train_main_moved``). At the first landing, ordinary
+green runs supply the baseline run ids and attempts to ``on_baseline`` if set.
+
+Later landings require an exact single-parent chain from the base
+(``train_prefix_not_linear``) and unchanged workflow blobs at base and T
+(``train_workflow_moved``). Each push workflow's recorded run must still
+match and pass at the base (``train_baseline_missing``, ``train_baseline_moved``
+or the ordinary run refusals). Prefix push runs may be absent, queued or
+in progress, but any red job, including cancellation, refuses ``train_main_red``.
+Incomplete run lists refuse ``main_ci_runs_unreadable``.
+
 Residual: stage 9 reads only push runs on the default branch, so a workflow
 that gates main only through ``schedule``, ``workflow_run`` or ``merge_group``
 is not read by stage 9.

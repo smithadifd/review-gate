@@ -186,6 +186,27 @@ def test_unknown_prefix_status(rig, status):
     assert invoke(rig, policy).reason == 'main_ci_runs_unreadable'
 
 
+def test_prefix_wrong_single_parent(rig):
+    policy = later(rig.repo, parents=[oid('unrelated')])
+    assert invoke(rig, policy).reason == 'train_prefix_not_linear'
+    assert not rig.merge_calls()
+
+
+@pytest.mark.parametrize('field,value', [
+    ('path', OTHER),
+    ('event', 'pull_request'),
+    ('head_branch', 'feature'),
+    ('repository', {'full_name': 'other/widget'}),
+], ids=['path', 'event', 'branch', 'repository'])
+def test_baseline_run_identity(rig, field, value):
+    recorded = push(BASE)
+    recorded[field] = value
+    policy = later(rig.repo, baseline=recorded)
+    runs(rig.repo, BASE, [])
+    assert invoke(rig, policy).reason == 'main_run_misselected'
+    assert not rig.merge_calls()
+
+
 @pytest.mark.parametrize('change', [dict(status='in_progress'), dict(conclusion='failure')])
 def test_baseline_run_disagreement(rig, change):
     policy = later(rig.repo)
