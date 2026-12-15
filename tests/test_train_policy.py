@@ -86,10 +86,13 @@ def push(sha, number=201, **kwargs):
     return dict(run_doc(number, CI, event='push', head_sha=sha, head_branch='main', **kwargs), run_attempt=2)
 
 
-def runs(repo, sha, entries, count=None):
+def run_pages(repo, sha, pages):
     query = f'repos/{repo.slug}/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha={sha}&per_page=100'
-    repo.extra[key(['api', '--paginate', '--slurp', query])] = [ok([{
-        'total_count': len(entries) if count is None else count, 'workflow_runs': entries}])]
+    repo.extra[key(['api', '--paginate', '--slurp', query])] = [ok(pages)]
+
+
+def runs(repo, sha, entries, count=None):
+    run_pages(repo, sha, [{'total_count': len(entries) if count is None else count, 'workflow_runs': entries}])
 
 
 def later(repo, *, parents=None, workflows=None, baseline=None):
@@ -134,6 +137,60 @@ def test_tripwire(rig, status, conclusion):
     rig.repo.jobs[301] = [job('test', conclusion)]
     rig.repo.jobs[302] = [job('test')]
     assert invoke(rig, policy).reason == 'train_main_red'
+
+
+def test_completed_prefix_job_without_result(rig):
+    policy = later(rig.repo)
+    runs(rig.repo, FIRST, [push(FIRST, 301)])
+    rig.repo.jobs[301] = [job('lint'), job('test', None)]
+    assert invoke(rig, policy).reason == 'main_ci_jobs_unreadable'
+    assert not rig.merge_calls()
+
+
+def test_capped_run_list(rig):
+    policy = later(rig.repo)
+    # Even ten full pages matching the reported count cannot prove completeness at the cap.
+    entries = [push(BASE)] + [push(BASE, n, created='2020-01-01T00:00:00Z') for n in range(202, 1201)]
+    run_pages(rig.repo, BASE, [{'total_count': 1000, 'workflow_runs': entries[i:i + 100]}
+                               for i in range(0, 1000, 100)])
+    assert invoke(rig, policy).reason == 'main_ci_runs_unreadable'
+
+
+def test_changing_run_total(rig):
+    policy = later(rig.repo)
+    run_pages(rig.repo, BASE, [
+        {'total_count': 102, 'workflow_runs': [push(BASE, n) for n in range(201, 101, -1)]},
+        {'total_count': 101, 'workflow_runs': [push(BASE, 101)]},
+    ])
+    assert invoke(rig, policy).reason == 'main_ci_runs_unreadable'
+
+
+def test_duplicate_run_id(rig):
+    policy = later(rig.repo)
+    runs(rig.repo, BASE, [push(BASE), push(BASE)], count=1)
+    assert invoke(rig, policy).reason == 'main_ci_runs_unreadable'
+
+
+def test_pending_prefix_with_conclusion(rig):
+    policy = later(rig.repo)
+    runs(rig.repo, FIRST, [push(FIRST, 301, status='in_progress', conclusion='success')])
+    rig.repo.jobs[301] = [job('test')]
+    assert invoke(rig, policy).reason == 'main_ci_runs_unreadable'
+
+
+@pytest.mark.parametrize('status', ['waiting', 'requested', 'pending'])
+def test_unknown_prefix_status(rig, status):
+    policy = later(rig.repo)
+    runs(rig.repo, FIRST, [push(FIRST, 301, status=status, conclusion=None)])
+    rig.repo.jobs[301] = [job('test')]
+    assert invoke(rig, policy).reason == 'main_ci_runs_unreadable'
+
+
+@pytest.mark.parametrize('change', [dict(status='in_progress'), dict(conclusion='failure')])
+def test_baseline_run_disagreement(rig, change):
+    policy = later(rig.repo)
+    runs(rig.repo, BASE, [push(BASE, **change)])
+    assert invoke(rig, policy).reason == 'train_baseline_moved'
 
 
 @pytest.mark.parametrize('case,reason', [
@@ -182,6 +239,14 @@ def test_pr_only_check(rig):
     result = invoke(rig, policy, check=True)
     assert result.code == 0, result.err
     assert not rig.merge_calls()
+
+
+def test_pr_only_merge(rig):
+    rig.repo.tip_workflows = {'ci.yml': 'name: CI\non: pull_request\n'}
+    policy = replace(later(rig.repo), baseline={})
+    result = invoke(rig, policy)
+    assert result.code == 0, result.err
+    assert rig.merge_calls() == [rig.repo.merge_call]
 
 
 @pytest.mark.parametrize('changed', ['docs/a.md', 'src/a.py'])

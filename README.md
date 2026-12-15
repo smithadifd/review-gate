@@ -224,8 +224,10 @@ starting tip, ordered squash prefix, union of member workflow paths and saved ba
 The first judgment calls `on_baseline` with push run ids and attempts before recheck;
 save them idempotently, since a later refusal can require a retry. Later judgments
 require that exact linear prefix, unchanged workflows and a still-green baseline.
-Missing or pending prefix runs can pass, but observed red jobs (including cancellations)
-stop the train. Runs can turn red after the read. The caller must certify the final
+Missing, `queued` or `in_progress` prefix runs can pass, but observed red jobs
+(including cancellations) stop the train. A prefix run with status `waiting`,
+`requested` or `pending` refuses `main_ci_runs_unreadable`.
+Runs can turn red after the read. The caller must certify the final
 tree separately at stage 8. Neither remediation nor a no-CI grant is allowed.
 There is no command-line flag, environment variable or configuration for these calls.
 
