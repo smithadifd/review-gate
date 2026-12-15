@@ -33,8 +33,9 @@ Rules, over every line:
   allowed only when the pair (the file's path, the sha256 of the lowercased
   matched text) is a row of ``scripts/no-person-allowance.tsv``. For a
   commit's author or committer identity the path is the pseudo path
-  ``:commit-identity``. Commit messages have no allowance rows. Only an
-  exact squash trailer is exempt from the deny list, not the shape rules.
+  ``:commit-identity``. Commit messages have no allowance rows. Only this
+  repository's slug in a single exact squash trailer on the first body
+  line is exempt from the deny list. Shape rules still see the whole line.
 - The license carve: the MIT copyright line of the root ``LICENSE`` file,
   exactly ``Copyright (c) <year> <holder>`` with the holder pinned by its
   sha256 (``LICENSE_HOLDER_SHA256``), is exempt from the deny list, once.
@@ -94,8 +95,9 @@ _HEX64 = re.compile(r"[0-9a-f]{64}")
 _OID = re.compile(r"[0-9a-f]{40}")
 _IDENTITY = re.compile(r"(.*) <(.*)> [0-9]+ [+-][0-9]{4}")
 # Match the merge command's marker without importing the package in the standalone scan.
+_SLUG = r"[a-z0-9_.-]+/[a-z0-9_.-]+"
 _MERGE_TRAILER = re.compile(
-    r"Review-Gate-Merge: merge:[a-z0-9_.-]+/[a-z0-9_.-]+#[1-9][0-9]*:[0-9a-f]{40} [0-9a-f]{64}"
+    rf"Review-Gate-Merge: merge:(?P<slug>{_SLUG})#[1-9][0-9]*:[0-9a-f]{{40}} [0-9a-f]{{64}}"
 )
 _GIT_LOCATION_ENV = frozenset({
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
@@ -290,8 +292,9 @@ def license_copyright_line(path: str, line: str) -> bool:
     return hashlib.sha256(holder).hexdigest() == LICENSE_HOLDER_SHA256
 
 
-def line_rules(line: str, deny, allow_path: str | None, allowed: dict, used: set, carve: bool = False) -> list:
-    """The rules ``line`` breaks; a deny match is allowed only by an (allow_path, hash) row."""
+def line_rules(line: str, deny, allow_path: str | None, allowed: dict, used: set, carve: bool = False,
+               *, deny_line: str | None = None) -> list:
+    """Shape checks always read the original line, even when the deny input is masked."""
     rules = []
     for name, pattern in SHAPES:
         if pattern.search(line):
@@ -300,7 +303,7 @@ def line_rules(line: str, deny, allow_path: str | None, allowed: dict, used: set
         if pattern.search(line):
             rules.append(f"secret shape: {name}")
     if deny is not None and not carve:
-        for match in deny.finditer(line):
+        for match in deny.finditer(line if deny_line is None else deny_line):
             if not match.group(0):
                 continue
             pair = (allow_path, digest(match.group(0)))
@@ -323,16 +326,45 @@ def scan_text(path: str, data: bytes, deny, allowed: dict, used: set) -> list:
     return hits
 
 
-def scan_history(commits: list, deny, allowed: dict, used: set) -> list:
+def repository_slug(root: Path, environ: dict) -> str | None:
+    if "GITHUB_REPOSITORY" in environ:
+        slug = environ["GITHUB_REPOSITORY"].lower()
+    else:
+        try:
+            url = git(["remote", "get-url", "origin"], root).decode("utf-8", "replace").removesuffix("\n")
+        except CheckError:
+            return None
+        remote = re.fullmatch(r"(?:https://github\.com/|ssh://(?:git@)?github\.com/|git@github\.com:)(.+)",
+                              url.lower())
+        if not remote:
+            return None
+        slug = remote[1].removesuffix(".git")
+    return slug if re.fullmatch(_SLUG, slug) else None
+
+
+def message_deny_line(lines: list[str], number: int, slug: str | None) -> str:
+    line = lines[number - 1]
+    if number != 3 or lines[1] != "" or not lines[0].strip():
+        return line
+    trailer = _MERGE_TRAILER.fullmatch(line)
+    if not trailer or slug is None or trailer["slug"] != slug:
+        return line
+    if any(_MERGE_TRAILER.fullmatch(other) for i, other in enumerate(lines, 1) if i != number):
+        return line
+    return line[:trailer.start("slug")] + " " + line[trailer.end("slug"):]
+
+
+def scan_history(commits: list, deny, allowed: dict, used: set, slug: str | None) -> list:
     hits = []
     for sha, author, committer, message in commits:
         short = sha[:12]
         for role, identity in (("author", author), ("committer", committer)):
             for rule in line_rules(identity, deny, IDENTITY_PATH, allowed, used):
                 hits.append(f"commit {short}: {role}: {rule}")
-        for number, line in enumerate(message.split("\n"), 1):
-            carve = _MERGE_TRAILER.fullmatch(line) is not None
-            for rule in line_rules(line, deny, None, allowed, used, carve=carve):
+        lines = message.split("\n")
+        for number, line in enumerate(lines, 1):
+            deny_line = message_deny_line(lines, number, slug)
+            for rule in line_rules(line, deny, None, allowed, used, deny_line=deny_line):
                 hits.append(f"commit {short}: message line {number}: {rule}")
     return hits
 
@@ -423,7 +455,7 @@ def check(root: Path, environ: dict) -> tuple:
         findings.extend(scan_entry(path, kind, blobs[blob] if kind == "blob" else b"", f"tracked path #{number}",
                                    deny, allowed, used))
     commits = history(root)
-    findings.extend(scan_history(commits, deny, allowed, used))
+    findings.extend(scan_history(commits, deny, allowed, used, repository_slug(root, environ)))
     findings.extend(scan_historical_blobs(root, commits, entries, blobs, deny, allowed, used))
     if deny is not None:
         for pair, line in sorted(allowed.items(), key=lambda item: item[1]):

@@ -18,7 +18,8 @@ WORD = "zebra" + "fish"
 CLEAN_ID = ("Test Author", "author@example.invalid")
 HEAD = "abcd0123" * 5
 DIGEST = "0123cdef" * 8
-TRAILER = f"Review-Gate-Merge: merge:{WORD}/test-repo#51:{HEAD} {DIGEST}"
+SLUG = f"{WORD}/test-repo"
+TRAILER = f"Review-Gate-Merge: merge:{SLUG}#51:{HEAD} {DIGEST}"
 # The scratch repositories carry their own allowance file: only a comment header, no rows.
 # They never copy the repository's live file, so a real row there can never read as stale in a scratch scan.
 ALLOWANCE_FIXTURE = (
@@ -56,8 +57,10 @@ def scratch(tmp_path: Path, files=None, message="chore: start", identity=CLEAN_I
     return repo
 
 
-def scan(repo: Path, deny: str | None = WORD, ci: bool = True):
+def scan(repo: Path, deny: str | None = WORD, ci: bool = True, *, slug: str | None = None):
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(repo.parent)}
+    if slug is not None:
+        env["GITHUB_REPOSITORY"] = slug
     if ci:
         env["CI"] = "true"
     if deny is not None:
@@ -267,11 +270,69 @@ def test_a_planted_word_in_a_commit_message_fails(tmp_path):
     assert ": message line 1: deny-list" in output
 
 
-def test_merge_trailer_allows_the_repository_in_history(tmp_path):
+@pytest.mark.parametrize("origin", [None, "https://github.com/", "git@github.com:", "ssh://git@github.com/"])
+def test_merge_trailer_allows_the_repository_in_history(tmp_path, origin):
     repo = scratch(tmp_path)
     git(repo, "commit", "-q", "--allow-empty", "-m", f"feat: add a policy (#51)\n\n{TRAILER}")
+    if origin:
+        git(repo, "remote", "add", "origin", origin + SLUG.upper() + ".git")
+    code, output = scan(repo, slug=None if origin else SLUG.upper())
+    assert code == 0, "own trailer refused"
+
+
+def test_merge_trailer_from_gate_line(tmp_path):
+    from review_gate.merge import gate_line
+
+    line = gate_line(f"merge:{SLUG}#51:{HEAD}", DIGEST)
+    code, output = scan(scratch(tmp_path, message=f"feat: policy\n\n{line}"), slug=SLUG)
+    assert line == TRAILER
+    assert code == 0, "gate_line trailer refused"
+
+
+def test_merge_trailer_foreign_slug(tmp_path):
+    repo = scratch(tmp_path, message=f"feat: policy\n\n{TRAILER}")
+    git(repo, "remote", "add", "origin", f"https://github.com/{SLUG}")
+    code, output = scan(repo, slug="other/test-repo")
+    assert code == 1, "foreign trailer accepted"
+    assert ": message line 3: deny-list" in output
+
+
+@pytest.mark.parametrize("origin", [None, f"https://example.invalid/{SLUG}.git"])
+def test_merge_trailer_unknown_repository(tmp_path, origin):
+    repo = scratch(tmp_path, message=f"feat: policy\n\n{TRAILER}")
+    if origin:
+        git(repo, "remote", "add", "origin", origin)
     code, output = scan(repo)
-    assert code == 0, output
+    assert code == 1, "unbound trailer accepted"
+    assert ": message line 3: deny-list" in output
+
+
+@pytest.mark.parametrize(("message", "number"), [
+    (TRAILER, 1),
+    (f"feat: policy\n{TRAILER}", 2),
+    (f"feat: policy\nnot blank\n{TRAILER}", 3),
+    (f"feat: policy\n\nbody\n{TRAILER}", 4),
+])
+def test_merge_trailer_wrong_position(tmp_path, message, number):
+    code, output = scan(scratch(tmp_path, message=message), slug=SLUG)
+    assert code == 1, "misplaced trailer accepted"
+    assert f": message line {number}: deny-list" in output
+
+
+def test_merge_trailer_duplicate(tmp_path):
+    message = f"feat: policy\n\n{TRAILER}\n{TRAILER}"
+    code, output = scan(scratch(tmp_path, message=message), slug=SLUG)
+    assert code == 1
+    for number in (3, 4):
+        assert f": message line {number}: deny-list" in output, "duplicate trailer exempted"
+
+
+@pytest.mark.parametrize("field", [HEAD, DIGEST])
+def test_merge_trailer_denies_hex_fields(tmp_path, field):
+    repo = scratch(tmp_path, message=f"feat: policy\n\n{TRAILER}")
+    code, output = scan(repo, deny=field, slug=SLUG)
+    assert code == 1, "hex field exempted"
+    assert ": message line 3: deny-list" in output
 
 
 @pytest.mark.parametrize("line", [
@@ -289,14 +350,14 @@ def test_merge_trailer_allows_the_repository_in_history(tmp_path):
     TRAILER.replace("#51", "#x"),
 ])
 def test_malformed_merge_trailer_still_denies(tmp_path, line):
-    code, output = scan(scratch(tmp_path, message=f"feat: policy\n\n{line}"))
+    code, output = scan(scratch(tmp_path, message=f"feat: policy\n\n{line}"), slug=SLUG)
     assert code == 1, "malformed trailer accepted"
     assert ": message line 3: deny-list" in output
 
 
 def test_merge_trailer_does_not_exempt_other_lines(tmp_path):
     message = f"fix: {WORD}\nby {WORD}\n{TRAILER}\nthanks {WORD}"
-    code, output = scan(scratch(tmp_path, message=message))
+    code, output = scan(scratch(tmp_path, message=message), slug=SLUG)
     assert code == 1, "ordinary message lines accepted"
     for number in (1, 2, 4):
         assert f": message line {number}: deny-list" in output
@@ -308,7 +369,7 @@ def test_merge_trailer_does_not_exempt_other_lines(tmp_path):
 ])
 def test_merge_trailer_still_checks_shapes(tmp_path, repo_name, rule):
     line = TRAILER.replace("test-repo", repo_name)
-    code, output = scan(scratch(tmp_path, message=f"feat: policy\n\n{line}"))
+    code, output = scan(scratch(tmp_path, message=f"feat: policy\n\n{line}"), slug=f"{WORD}/{repo_name}")
     assert code == 1, f"trailer missed {rule}"
     assert f": message line 3: {rule}" in output
     assert "deny-list" not in output
