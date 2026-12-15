@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add read-only member admission and an optional train policy for the default branch to the library. The command line is unchanged.
+
 ## 0.7.0 — 2026-12-13
 
 - A hardening follow-up cannot cover a finding when its ledger links identify the pull request under review, including the item alias. Malformed or ambiguous child identities do not count; another legitimate follow-up can still cover the finding. Every hardening read checks current ledger state, without reading the pull request body.
