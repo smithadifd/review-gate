@@ -67,9 +67,15 @@ from __future__ import annotations
 
 import re
 import urllib.parse
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
+from types import MappingProxyType
 
-from .gh import api_json
-from .github import OID, blob_text, default_tip, is_count, parse_time, path_problem, run_jobs, same_repository, workflow_files
+from .gh import api_json, api_pages
+from .github import (
+    OID, WORKFLOW_DIRECTORY, WORKFLOW_SUFFIXES, blob_text, default_tip, is_count,
+    parse_time, path_problem, run_jobs, same_repository, workflow_files,
+)
 from .records import ask_grant, remediation_grant_id
 from .refusal import refuse
 from .workflows import NO_PUSH, PATH_FILTERED, ignore_match, load_workflow, pattern_match, push_path_filter, push_trigger
@@ -79,6 +85,41 @@ PROOF_JOB_NAME = "main tree proof"
 NO_PUSH_RUN = object()
 MARKER = re.compile(r"Main tree proof: head [0-9a-f]{40} run [0-9]+")
 RUNS_PER_READ = 20
+
+
+@dataclass(frozen=True)
+class TrainMain:
+    base: str
+    prefix: tuple[str, ...]
+    workflows: tuple[str, ...]
+    baseline: Mapping[str, tuple[int, int]]
+    on_baseline: Callable[[Mapping[str, tuple[int, int]]], None] | None = None
+
+
+def _positive(value):
+    return is_count(value) and value > 0
+
+
+def _workflow(path):
+    return (path_problem(path) is None and path.rpartition("/")[0] == WORKFLOW_DIRECTORY
+            and path.endswith(WORKFLOW_SUFFIXES))
+
+
+def validate_train(train: TrainMain) -> TrainMain:
+    """Snapshot the caller's mapping before any external read."""
+    if (not isinstance(train, TrainMain) or not isinstance(train.prefix, tuple)
+            or not isinstance(train.workflows, tuple) or not isinstance(train.baseline, Mapping)
+            or (train.on_baseline is not None and not callable(train.on_baseline))):
+        refuse("train_main_invalid", "expected a TrainMain with tuple prefix and workflows, mapping and optional callback")
+    baseline = dict(train.baseline)
+    chain = (train.base, *train.prefix)
+    if (not all(isinstance(sha, str) and OID.fullmatch(sha) for sha in chain)
+            or len(set(chain)) != len(chain) or (not train.prefix and baseline)
+            or not all(_workflow(path) for path in train.workflows)
+            or not all(_workflow(path) and isinstance(pair, tuple) and len(pair) == 2
+                       and all(map(_positive, pair)) for path, pair in baseline.items())):
+        refuse("train_main_invalid", "expected distinct full oids, workflow paths and positive baseline ids and attempts")
+    return replace(train, baseline=MappingProxyType(baseline))
 
 
 def _conclusion(item):
@@ -103,33 +144,95 @@ def skip_proven(jobs) -> bool:
     return len(markers) == 1 and _conclusion(markers[0]) == "success"
 
 
+def _push_endpoint(pr, path, default):
+    file_name = path.rsplit("/", 1)[-1]
+    return (
+        f"repos/{pr.owner}/{pr.repo}/actions/workflows/{urllib.parse.quote(file_name, safe='')}/runs"
+        f"?branch={urllib.parse.quote(default, safe='')}&event=push"
+    )
+
+
+def _push_key(run, pr, path, default):
+    if not isinstance(run, dict) or not _positive(run.get("id")):
+        refuse("main_ci_runs_unreadable", f"a push run of {path} is malformed")
+    if run.get("path") != path:
+        refuse("main_run_misselected", f"run {run['id']} is of {run.get('path')!r}, not {path}")
+    if run.get("event") != "push":
+        refuse("main_run_misselected", f"run {run['id']} of {path} has event {run.get('event')!r}")
+    if run.get("head_branch") != default:
+        refuse("main_run_misselected", f"run {run['id']} of {path} is on {run.get('head_branch')!r}, not {default}")
+    if not same_repository(run.get("repository"), pr.slug):
+        refuse("main_run_misselected", f"run {run['id']} of {path} is not this repository's")
+    created = parse_time(run.get("created_at"), f"run {run['id']} created_at", "main_ci_runs_unreadable")
+    return created, run["id"]
+
+
 def newest_push_run(gh, pr, path: str, default: str):
     """The newest push run of workflow file ``path`` on ``default``, each returned run checked; None when none."""
-    file_name = path.rsplit("/", 1)[-1]
-    endpoint = (
-        f"repos/{pr.owner}/{pr.repo}/actions/workflows/{urllib.parse.quote(file_name, safe='')}/runs"
-        f"?branch={urllib.parse.quote(default, safe='')}&event=push&per_page={RUNS_PER_READ}"
-    )
+    endpoint = f"{_push_endpoint(pr, path, default)}&per_page={RUNS_PER_READ}"
     doc = api_json(gh, endpoint, "main_ci_runs_unreadable")
     if not isinstance(doc, dict) or not isinstance(doc.get("workflow_runs"), list):
         refuse("main_ci_runs_unreadable", f"the push runs of {path} are malformed")
-    newest = None
-    for run in doc["workflow_runs"]:
-        if not isinstance(run, dict) or not is_count(run.get("id")) or run["id"] == 0:
-            refuse("main_ci_runs_unreadable", f"a push run of {path} is malformed")
-        if run.get("path") != path:
-            refuse("main_run_misselected", f"run {run['id']} is of {run.get('path')!r}, not {path}")
-        if run.get("event") != "push":
-            refuse("main_run_misselected", f"run {run['id']} of {path} has event {run.get('event')!r}")
-        if run.get("head_branch") != default:
-            refuse("main_run_misselected", f"run {run['id']} of {path} is on {run.get('head_branch')!r}, not {default}")
-        if not same_repository(run.get("repository"), pr.slug):
-            refuse("main_run_misselected", f"run {run['id']} of {path} is not this repository's")
-        created = parse_time(run.get("created_at"), f"run {run['id']} created_at", "main_ci_runs_unreadable")
-        key = (created, run["id"])
-        if newest is None or key > newest[0]:
-            newest = (key, run)
-    return None if newest is None else newest[1]
+    return max(doc["workflow_runs"], key=lambda run: _push_key(run, pr, path, default), default=None)
+
+
+def _at_head(gate, path, sha):
+    """A filtered Actions search caps at 1000. Require a consistent count and distinct ids."""
+    pr, default = gate.args.pr, gate.state["default"]
+    endpoint = f"{_push_endpoint(pr, path, default)}&head_sha={sha}&per_page=100"
+    name = "main_ci_runs_unreadable"
+    total = None
+    runs = {}
+    for page in api_pages(gate.gh, endpoint, name):
+        count = page.get("total_count") if isinstance(page, dict) else None
+        if (not is_count(count) or count >= 1000 or not isinstance(page.get("workflow_runs"), list)
+                or (total is not None and total != count)):
+            refuse(name, f"{path} at {sha}: malformed, capped or changing run list")
+        total = count
+        for run in page["workflow_runs"]:
+            order = _push_key(run, pr, path, default)
+            if run.get("head_sha") != sha:
+                refuse("main_run_misselected", f"run {run['id']} of {path} is not on {sha}")
+            if run["id"] in runs:
+                refuse(name, f"{path} at {sha}: duplicate run {run['id']}")
+            runs[run["id"]] = (order, run)
+    if len(runs) != total:
+        refuse(name, f"{path} at {sha}: incomplete push run list")
+    return runs.values()
+
+
+def _check_prefix(gate, train):
+    parent = train.base
+    for sha in train.prefix:
+        endpoint = f"repos/{gate.args.pr.slug}/commits/{sha}"
+        commit = api_json(gate.gh, endpoint, "train_prefix_not_linear")
+        parents = commit.get("parents") if isinstance(commit, dict) else None
+        if (not isinstance(parents, list) or len(parents) != 1 or commit.get("sha") != sha
+                or not isinstance(parents[0], dict) or parents[0].get("sha") != parent):
+            refuse("train_prefix_not_linear", f"{sha} does not have exactly one parent {parent}")
+        parent = sha
+
+
+def _attempt(run):
+    if not _positive(run.get("run_attempt")):
+        refuse("main_ci_runs_unreadable", f"run {run['id']} has no positive attempt")
+    return run["id"], run["run_attempt"]
+
+
+def _baseline_run(gate, train, path, default):
+    if path not in train.baseline:
+        refuse("train_baseline_missing", f"no recorded push run for {path}")
+    pair = train.baseline[path]
+    pr = gate.args.pr
+    run = api_json(gate.gh, f"repos/{pr.slug}/actions/runs/{pair[0]}", "main_ci_runs_unreadable")
+    _push_key(run, pr, path, default)
+    if _attempt(run) != pair:
+        refuse("train_baseline_moved", f"{path}: expected run and attempt {pair}")
+    newest = max(_at_head(gate, path, train.base), default=None)
+    if newest and (_attempt(newest[1]) != pair or run.get("head_sha") != train.base
+                   or any(newest[1].get(k) != run.get(k) for k in ("status", "conclusion"))):
+        refuse("train_baseline_moved", f"{path}: newest push run at {train.base} differs from {pair}")
+    return run
 
 
 def _check_filter_commits(gh, pr, path: str, head, tip: str, patterns, ignore) -> None:
@@ -188,7 +291,7 @@ def _check_filter_commits(gh, pr, path: str, head, tip: str, patterns, ignore) -
         refuse(name, f"{path}: the comparison's commits do not reach tip {tip}")
 
 
-def _judge(gate, path: str, tip_files: dict, tip: str, default: str):
+def _judge(gate, path: str, tip_files: dict, tip: str, default: str, train=None):
     """(run, red job names) for one subject, after every refusal no grant lifts.
 
     ``NO_PUSH_RUN`` for a workflow that exists at the tip but does not run on a push to the default branch.
@@ -203,7 +306,11 @@ def _judge(gate, path: str, tip_files: dict, tip: str, default: str):
     trigger = push_trigger(path, doc, default)
     if trigger == NO_PUSH:
         return NO_PUSH_RUN
-    run = newest_push_run(gate.gh, pr, path, default)
+    if train is not None and train.prefix:
+        run = _baseline_run(gate, train, path, default)
+        tip = train.base
+    else:
+        run = newest_push_run(gate.gh, pr, path, default)
     if run is None:
         refuse("main_ci_run_missing", f"no push run of {path} on {default}")
     label = f"main's newest push run {run['id']} of {path}"
@@ -215,25 +322,59 @@ def _judge(gate, path: str, tip_files: dict, tip: str, default: str):
             refuse("main_ci_run_stale", f"{label} is on {run.get('head_sha')!r}, not the tip {tip}")
     if run.get("status") != "completed":
         refuse("main_ci_run_pending", f"{label} status={run.get('status')!r}")
+    return run, _red_jobs(gate, run, label)
+
+
+def _red_jobs(gate, run, label, *, tripwire=False):
+    pr = gate.args.pr
+    pending = run.get("status") in ("queued", "in_progress")
+    if tripwire and not pending and run.get("status") != "completed":
+        refuse("main_ci_runs_unreadable", f"{label} has unknown status")
     jobs = run_jobs(gate.gh, pr, run["id"], "main_ci_jobs_unreadable")
-    if not jobs:
+    if not jobs and not pending:
         refuse("main_ci_jobs_unreadable", f"{label} has no jobs")
     for job in jobs:
         if not isinstance(job.get("name"), str) or not job["name"]:
             refuse("main_ci_jobs_unreadable", f"{label} has a job with no name")
+        if tripwire:
+            if "conclusion" not in job or (job["conclusion"] is None and not pending):
+                refuse("main_ci_jobs_unreadable", f"{label} has a job without a result")
+            if job["conclusion"] is not None and _conclusion(job) not in ("success", "skipped"):
+                refuse("train_main_red", f"{label} job {job['name']} conclusion={job['conclusion']!r}")
+    if pending:
+        if run.get("conclusion") is not None:
+            refuse("main_ci_runs_unreadable", f"{label} has a conclusion while pending")
+        return []
     skipped = [job["name"] for job in jobs if _conclusion(job) == "skipped"]
     if skipped and not skip_proven(jobs):
         refuse("main_tree_proof_missing", f"{label} skipped {', '.join(skipped)} with no valid main tree proof")
     red = [job["name"] for job in jobs if _conclusion(job) not in ("success", "skipped")]
     if run.get("conclusion") != "success" and not red:
         refuse("main_ci_red_unattributed", f"{label} conclusion={run.get('conclusion')!r} with no red job")
-    return run, red
+    return red
+
+
+def _finish_train(gate, train, judged):
+    if not train.prefix:
+        evidence = {path: _attempt(run) for path, run, _ in judged}
+        if train.on_baseline is not None:
+            train.on_baseline(evidence)
+        return
+    for path, _, _ in judged:
+        for sha in train.prefix:
+            for _, run in _at_head(gate, path, sha):
+                _red_jobs(gate, run, f"push {run['id']} of {path} at {sha}", tripwire=True)
 
 
 def stage_main_green(gate) -> None:
     pr = gate.args.pr
     default = gate.state["default"]
+    train = gate.train_main
+    if train is not None and gate.no_ci_grant is not None:
+        refuse("train_main_no_ci_refused", "a train requires workflow evidence")
     tip = default_tip(gate.gh, pr, default)
+    if train is not None and tip != (train.prefix[-1] if train.prefix else train.base):
+        refuse("train_main_moved", f"{default} at {tip} is not the train tip")
     tip_files = workflow_files(gate.gh, pr, tip)
     if gate.no_ci_grant is not None:
         if tip_files:
@@ -244,12 +385,18 @@ def stage_main_green(gate) -> None:
         gate.tip = tip
         return
     judged = []
-    no_push_run = []
-    for path in sorted(gate.expected):
-        outcome = _judge(gate, path, tip_files, tip, default)
-        if outcome is NO_PUSH_RUN:
-            no_push_run.append(path)
-        else:
+    paths = sorted(gate.expected if train is None else gate.expected.keys() | train.workflows)
+    if train is not None and train.prefix:
+        _check_prefix(gate, train)
+        base_files = workflow_files(gate.gh, pr, train.base)
+        for path in paths:
+            if path not in base_files or path not in tip_files:
+                refuse("main_workflow_added_or_renamed", f"{path} missing at train base or tip")
+            if base_files[path] != tip_files[path]:
+                refuse("train_workflow_moved", f"{path} changed between {train.base} and {tip}")
+    for path in paths:
+        outcome = _judge(gate, path, tip_files, tip, default, train)
+        if outcome is not NO_PUSH_RUN:
             judged.append((path, *outcome))
     red_jobs = {}
     for path, _run, red in judged:
@@ -264,6 +411,8 @@ def stage_main_green(gate) -> None:
     if not red_jobs:
         if remediation is not None:
             refuse("remediation_main_not_red", f"main is green at {tip}; --remediation names {sorted(remediation)}")
+        if train is not None:
+            _finish_train(gate, train, judged)
         gate.tip = tip
         return
     if remediation is None:

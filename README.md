@@ -212,6 +212,23 @@ the gate clears this state; `--remediation` does not apply because it needs red 
 Prevent it by listing the workflow's own path in its push filter. Clear it with a push to
 the default branch, outside the gate, that touches an admitted path.
 
+## Library-only train checks
+
+`gate.admit` takes `check` arguments and the records, GitHub, store check and error
+stream dependencies. It returns an `Admission` binding the item, head, default branch,
+file digest and records answers after a second snapshot read, or `None` on refusal.
+It neither writes nor checks CI or main. It is not permission to merge.
+
+`gate.run` and `gate.check` accept `train_main=main_green.TrainMain(...)`. Supply the
+starting tip, ordered squash prefix, union of member workflow paths and saved baseline.
+The first judgment calls `on_baseline` with push run ids and attempts before recheck;
+save them idempotently, since a later refusal can require a retry. Later judgments
+require that exact linear prefix, unchanged workflows and a still-green baseline.
+Missing or pending prefix runs can pass, but observed red jobs (including cancellations)
+stop the train. Runs can turn red after the read. The caller must certify the final
+tree separately at stage 8. Neither remediation nor a no-CI grant is allowed.
+There is no command-line flag, environment variable or configuration for these calls.
+
 ## Record rules and recovery
 
 Two deciding receipts from distinct lanes are required. Only reserved `review.receipt` events

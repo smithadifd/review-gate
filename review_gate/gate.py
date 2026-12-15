@@ -34,13 +34,24 @@ from dataclasses import dataclass, field
 from .ci import stage_ci
 from .github import compare_state, files_digest, read_files, read_state, state_gate, base_in_head
 from .grammar import ITEM_ID, MergeArgs, parse_check_args, parse_merge_args
-from .main_green import stage_main_green
+from .main_green import TrainMain, stage_main_green, validate_train
 from .merge import UNCONFIRMED, stage_merge
 from .records import GrantProof, Subject, ask_grant, port_call
 from .refusal import Refusal, refuse
 
 REFUSED = 2
 RECORDS_STAGES = ("receipts", "open_bugs", "hardening", "round_cap")
+
+
+@dataclass(frozen=True)
+class Admission:
+    url: str
+    item: str
+    head: str
+    base: str
+    files_sha256: str
+    items: tuple
+    tokens: tuple
 
 
 @dataclass
@@ -65,6 +76,7 @@ class Gate:
     tip: str | None = None
     merge_called: bool = False
     attempt: str | None = None  # sha256(key NUL nonce), set with merge_called; never the nonce
+    train_main: TrainMain | None = None
 
 
 def stage_store(gate: Gate) -> None:
@@ -126,7 +138,7 @@ def _same_grant(gate: Gate, proof: GrantProof | None, refusal: str) -> None:
         )
 
 
-def stage_recheck(gate: Gate) -> None:
+def _check_snapshot(gate: Gate) -> None:
     args = gate.args
     paths = read_files(gate.gh, args.pr, gate.state)
     final = read_state(gate.gh, args.pr)
@@ -135,6 +147,11 @@ def stage_recheck(gate: Gate) -> None:
     digest = files_digest(paths)
     if digest != gate.digest:
         refuse("pr_files_moved_before_merge", f"files_sha256 {gate.digest} -> {digest}")
+
+
+def stage_recheck(gate: Gate) -> None:
+    _check_snapshot(gate)
+    args = gate.args
     item = _item(gate)
     if item != gate.item:
         refuse("records_moved_before_merge", f"item {gate.item} -> {item}")
@@ -143,7 +160,7 @@ def stage_recheck(gate: Gate) -> None:
             refuse("records_moved_before_merge", f"the records port's answer for stage {stage} changed")
     _same_grant(gate, gate.no_ci_grant, "unchecked_head")
     _same_grant(gate, gate.remediation_grant, "remediation_not_granted")
-    tip = base_in_head(gate.gh, args.pr, args.sha, final["default"])
+    tip = base_in_head(gate.gh, args.pr, args.sha, gate.state["default"])
     if tip != gate.tip:
         refuse(
             "main_moved_during_gate",
@@ -184,7 +201,34 @@ STAGES = (
 STAGE_ORDER = ("arguments",) + tuple(name for name, _ in STAGES)
 
 
-def run(argv, *, records, gh, store_check, out, err, ci_stage=stage_ci) -> int:
+def _no_remediation(args: MergeArgs) -> None:
+    if args.remediation is not None:
+        refuse("train_remediation_refused", "a train cannot use remediation")
+
+
+def admit(argv, *, records, gh, store_check, err) -> Admission | None:
+    """Bind stages 0 through 7 to one stable pull request snapshot, without writes."""
+    name = "arguments"
+    try:
+        args = parse_check_args(argv)
+        _no_remediation(args)
+        gate = Gate(args, records, gh, store_check, None, err)
+        for name, stage in STAGES[:STAGE_ORDER.index("round_cap")]:
+            gate.stage = name
+            stage(gate)
+        name = "state_read"
+        _check_snapshot(gate)
+        return Admission(args.url, gate.item, args.sha, gate.subject.base, gate.digest,
+                         args.items, tuple(gate.tokens[key] for key in RECORDS_STAGES))
+    except Refusal as refusal:
+        err.write(refusal.line() + "\n")
+    except Exception as exc:
+        detail = " ".join(f"{type(exc).__name__}: {exc}".split())[:300]
+        err.write(f"internal_error: stage {name}: {detail}\n")
+    return None
+
+
+def run(argv, *, records, gh, store_check, out, err, ci_stage=stage_ci, train_main=None) -> int:
     """Run ``argv`` without the program name; only library callers may replace stage 8.
 
     ``ci_stage(gate)`` must leave a non-empty workflow-path/name dict and no grant,
@@ -192,20 +236,23 @@ def run(argv, *, records, gh, store_check, out, err, ci_stage=stage_ci) -> int:
     The sequencer checks that shape before stage 9; return the command's exit code.
     """
     return _run(argv, records=records, gh=gh, store_check=store_check, out=out, err=err,
-                ci_stage=ci_stage, parse_args=parse_merge_args)
+                ci_stage=ci_stage, train_main=train_main, parse_args=parse_merge_args)
 
 
-def check(argv, *, records, gh, store_check, out, err, ci_stage=stage_ci) -> int:
+def check(argv, *, records, gh, store_check, out, err, ci_stage=stage_ci, train_main=None) -> int:
     """Run stages 0 to 10 without writes or merging; stage 8 has ``run``'s contract."""
     return _run(argv, records=records, gh=gh, store_check=store_check, out=out, err=err,
-                ci_stage=ci_stage, parse_args=parse_check_args, stop_after="recheck")
+                ci_stage=ci_stage, train_main=train_main, parse_args=parse_check_args, stop_after="recheck")
 
 
-def _run(argv, *, records, gh, store_check, out, err, ci_stage, parse_args, stop_after=None) -> int:
+def _run(argv, *, records, gh, store_check, out, err, ci_stage, train_main, parse_args, stop_after=None) -> int:
     gate = None
     try:
         args = parse_args(argv)
         gate = Gate(args=args, records=records, gh=gh, store_check=store_check, out=out, err=err)
+        if train_main is not None:
+            _no_remediation(args)
+            gate.train_main = validate_train(train_main)
         result = None
         for name, stage in STAGES:
             gate.stage = name
