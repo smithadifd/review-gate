@@ -212,6 +212,25 @@ the gate clears this state; `--remediation` does not apply because it needs red 
 Prevent it by listing the workflow's own path in its push filter. Clear it with a push to
 the default branch, outside the gate, that touches an admitted path.
 
+## Library-only train checks
+
+`gate.admit` takes `check` arguments and the records, GitHub, store check and error
+stream dependencies. It returns an `Admission` binding the item, head, default branch,
+file digest and records answers after a second snapshot read, or `None` on refusal.
+It neither writes nor checks CI or main. It is not permission to merge.
+
+`gate.run` and `gate.check` accept `train_main=main_green.TrainMain(...)`. Supply the
+starting tip, ordered squash prefix, union of member workflow paths and saved baseline.
+The first judgment calls `on_baseline` with push run ids and attempts before recheck;
+save them idempotently, since a later refusal can require a retry. Later judgments
+require that exact linear prefix, unchanged workflows and a still-green baseline.
+Missing, `queued` or `in_progress` prefix runs can pass, but observed red jobs
+(including cancellations) stop the train. A prefix run with status `waiting`,
+`requested` or `pending` refuses `main_ci_runs_unreadable`.
+Runs can turn red after the read. The caller must certify the final
+tree separately at stage 8. Neither remediation nor a no-CI grant is allowed.
+There is no command-line flag, environment variable or configuration for these calls.
+
 ## Record rules and recovery
 
 Two deciding receipts from distinct lanes are required. Only reserved `review.receipt` events
@@ -604,6 +623,28 @@ Exit 2 prints `<refusal name>: <detail>` on standard error, or `record_failed: <
 other error. There are no other exit codes.
 
 Settlement is derived from verified receipt documents. A replacing record in a deciding slot decides when its chain and document hold, and refuses by name otherwise. Rerun chains remain unsupported by the base merge port until the owner elects otherwise.
+
+## Diagnosing a file store
+
+`review_gate.file_store.diagnose(store, guard_patterns=patterns, found=None, store_check=None)`
+reads the entire store without changing it. Pass a `StoreCheck` to enforce its
+gated root policy before opening receipts. Otherwise the folder boundary is
+the same as `collect`. An optional `collect` result is compared with the fresh
+inventory; it never selects the files to inspect.
+
+The version 1 report has `schema_version`, `coverage` and a tuple of `checks`.
+`complete` means every applicable check could run, not that it passed.
+`partial` means at least one check could not run. Each check has an `id`
+of `(path, kind, locator)`, the store-relative `path` (`.` for the store),
+a `locator` such as an index line or a zero-based entry and turn, and a
+`status`. Only `failed` has a `refusal` with `name` and `detail`; only
+`cannot_assess` has nonempty `blocked_by` IDs. The other status is `passed`.
+Checks are ordered by ID, not by refusal priority.
+
+This is not a merge decision or a replacement map. Receipt writers can
+append index lines or replace receipts and outputs during a read; this is
+not an atomic snapshot. Run again after writers stop. A failed read never
+repairs the store. Use the strict readers for decisions.
 
 ## Residual risks
 

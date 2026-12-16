@@ -1068,12 +1068,16 @@ def refuse_moved_contradictions(path: str, doc: dict, lane, peers: list, *, guar
     """
     require_guard_patterns(guard_patterns)
     for entry in doc.get("fixed_by_delta") or []:
-        carried = _strip(entry) if isinstance(entry, dict) else entry
-        problem = findings_problem([carried], "blocks_carried")
-        if problem is None:
-            problem = cell_problem(carried, "blocks_carried", doc, lane, peers, guard_patterns=guard_patterns)
-        if problem is not None:
-            refuse("receipt_contradictory", "%s fixed_by_delta %s %s" % (path, entry_locator(entry), problem))
+        check_moved_entry(path, entry, doc, lane, peers, guard_patterns=guard_patterns)
+
+
+def check_moved_entry(path, entry, doc, lane, peers, *, guard_patterns):
+    carried = _strip(entry) if isinstance(entry, dict) else entry
+    problem = findings_problem([carried], "blocks_carried")
+    if problem is None:
+        problem = cell_problem(carried, "blocks_carried", doc, lane, peers, guard_patterns=guard_patterns)
+    if problem is not None:
+        refuse("receipt_contradictory", "%s fixed_by_delta %s %s" % (path, entry_locator(entry), problem))
 
 
 def refuse_cell_contradictions(
