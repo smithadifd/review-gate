@@ -337,6 +337,7 @@ NOT_THE_GATES = {
     "subject-only": lambda line: f"{line}\n\nSome other body",
     "second-in-body": lambda line: f"Add a widget (#7)\n\nFirst line\n{line}",
     "second-paragraph": lambda line: f"Add a widget (#7)\n\nFirst line\n\n{line}",
+    "long-title-displaced": lambda line: f"{'A' * 240}\n\nrest of the title (#7)\n{line}",
     "extra-text": lambda line: f"Add a widget (#7)\n\n{line} and more",
     "second-token": lambda line: f"Add a widget (#7)\n\n{line} 0",
     "trailing-space": lambda line: f"Add a widget (#7)\n\n{line} ",
@@ -428,8 +429,15 @@ def test_a_nonce_copied_from_another_gate_merge_does_not_confirm(rig):
 
 @pytest.mark.parametrize("tail", ["", "\n", "\n\nCo-authored-by: A <a@example.com>", "\nmore body"],
                          ids=["bare", "newline", "trailer", "second-line"])
-def test_the_line_first_in_the_body_is_the_gates_merge(rig, tail):
-    rig.repo.merged = merged_with(f"Add a widget (#7)\n\n{rig.repo.gate_line}{tail}")
+@pytest.mark.parametrize("subject", [
+    "Add a widget (#7)",
+    "A" * 240,
+    "部品を追加" * 48,
+    "\n".join(("A" * 80, "B" * 80, "C" * 80)),
+], ids=["short", "long-ascii", "multibyte", "multi-line"])
+def test_the_line_first_in_the_body_is_the_gates_merge(rig, tail, subject):
+    # Parser cases only: these constructed messages are not evidence about GitHub's squash formatting.
+    rig.repo.merged = merged_with(f"{subject}\n\n{rig.repo.gate_line}{tail}")
     result = rig.run()
     assert result.code == 0, result.err
     (nonce,) = rig.nonces()
@@ -523,22 +531,54 @@ def test_recover_with_an_unreadable_merged_state_writes_nothing(rig):
     assert_nothing_finished(rig)
 
 
-def test_a_confirmed_merge_whose_finished_record_failed_stays_started_for_good(rig):
-    rig.port.finished_error = LedgerRefusal("locked", "db_locked")
+@pytest.mark.parametrize("error", [Refusal("records_locked", "locked"), OSError("disk full")],
+                         ids=["refusal", "oserror"])
+@pytest.mark.parametrize("one_shot", [False, True], ids=["persistent", "one-shot"])
+def test_a_confirmed_merge_whose_finished_record_failed_stays_started_for_good(rig, error, one_shot):
+    class FailingFinish:
+        """Wrap the fake port with state transitions and a repairable finished writer."""
+
+        def __init__(self, port):
+            self.port = port
+            self.healthy = False
+
+        def __getattr__(self, name):
+            return getattr(self.port, name)
+
+        def write_intent(self, *args):
+            self.port.write_intent(*args)
+            self.port.state = "started"
+
+        def write_finished(self, *args):
+            self.port.finished_error = None if self.healthy else error
+            if one_shot:
+                self.healthy = True
+            self.port.write_finished(*args)
+            self.port.state = "finished"
+
+    rig.port = FailingFinish(rig.port)
     first = rig.run()
     (nonce,) = rig.nonces()
     assert_exit4(rig, first, nonce, "merge_finish_unrecorded")
+    assert rig.merge_calls() == [rig.repo.merge_call]
+    assert rig.port.names().count("write_finished") == 1, "only one finished-write attempt, even for a one-shot failure"
+    assert rig.port.state == "started"
     assert "close_items" not in rig.port.names()
     # The merge stands and the key is still started. Neither a rerun nor recover finishes it.
-    rig.port.finished_error = None
-    rig.port.state = "started"
+    rig.port.healthy = True
     rig.repo.state1 = {"state": "MERGED"}
     second = rig.run()
     assert (second.code, second.reason) == (2, "pr_not_open"), second.err
+    retry = drive(rig)
+    assert (retry.code, retry.reason) == (2, "merge_not_by_gate"), retry.err
     third = recover(rig)
     assert (third.code, third.reason) == (2, "merge_not_by_gate"), third.err
     assert len(rig.merge_calls()) == 1
     assert rig.port.names().count("write_finished") == 1, "only the failed first attempt"
+    assert rig.port.state == "started"
+    for result in (second, retry, third):
+        assert result.out == ""
+        assert nonce not in result.err
     assert "close_items" not in rig.port.names()
 
 
