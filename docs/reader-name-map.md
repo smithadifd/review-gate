@@ -51,6 +51,14 @@ round's input and accepts nothing.
 The store folder checks, the index and the receipt files. The ledger-records
 path reads no index and no receipt file.
 
+`file_store.diagnose` reports these same names and details at each independent
+failure, including multiple sites under one name. Count by `(path, kind,
+locator)`, not by name alone. For example, malformed unindexed bytes can
+give both `receipt_not_indexed` and `receipt_unparseable`. A malformed
+seven-field index line instead makes membership `cannot_assess`, with
+that line's ID in `blocked_by`. A failed archive read likewise blocks digest
+comparison. Neither case supplies a refusal or a pass for the blocked check.
+
 | Toolkit name | Fault | File store | Ledger records |
 |---|---|---|---|
 | `receipt_store_missing`, `receipt_store_symlink`, `receipt_store_unresolvable`, `receipt_store_permissions` | the store folder itself | the same name | the same name, from `review_gate/store.py` |
