@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 — 2026-12-16
 
 - Add `file_store.diagnose` to report independent receipt and sibling failures and identify checks blocked by missing evidence. Strict readers still stop at their first refusal.
 
