@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add `file_store.diagnose` to report independent receipt and sibling failures and identify checks blocked by missing evidence. Strict readers still stop at their first refusal.
+
 ## 0.8.0 — 2026-12-15
 
 - The history scan exempts only this repository's slug in a single exact squash trailer on the first body line from the deny list. Shape and secret checks still apply.

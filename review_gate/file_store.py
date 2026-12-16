@@ -26,6 +26,7 @@ import re
 from typing import NamedTuple
 
 from . import file_siblings
+from .diagnostics import DiagnosticReport, Graph, Scope, UNKNOWN
 from .receipt_document import DIGEST
 from .refusal import Refusal, refuse
 from .store import StoreCheck, _chain, _identity, _read_bytes, _refuse_in_roots
@@ -109,23 +110,37 @@ def read_index(store: str) -> set:
     return set(_index_lines(store))
 
 
-def _index_lines(store: str) -> list:
-    """``read_index``'s pairs in the order they were appended."""
+def _index_text(store):
     path = os.path.join(store, INDEX)
     if os.path.islink(path):
         refuse("receipt_index_symlink", path)
     if not os.path.lexists(path):
         refuse("receipt_index_missing", f"{path} (the review runner writes it beside its receipts)")
     try:
-        text = _read_bytes(path, "receipt_index_unreadable", single_link=True).decode("utf-8")
+        return _read_bytes(path, "receipt_index_unreadable", single_link=True).decode("utf-8")
     except UnicodeDecodeError:
         refuse("receipt_index_unparseable", path)
+
+
+def _pair(path, number, line):
+    fields = line.split("\t")
+    if len(fields) != 7 or not DIGEST.fullmatch(fields[0]) or not fields[1]:
+        refuse("receipt_index_unparseable", f"{path} line {number}")
+    return fields[0], fields[1]
+
+
+def _index_lines(store: str, graph=None) -> list:
+    """``read_index``'s pairs in the order they were appended."""
+    scope = Scope(graph, INDEX)
+    text = scope.run("index", lambda: _index_text(store))
+    if text is UNKNOWN:
+        return []
+    path = os.path.join(store, INDEX)
     entries = []
     for number, line in enumerate(text.splitlines(), 1):
-        fields = line.split("\t")
-        if len(fields) != 7 or not DIGEST.fullmatch(fields[0]) or not fields[1]:
-            refuse("receipt_index_unparseable", f"{path} line {number}")
-        entries.append((fields[0], fields[1]))
+        pair = scope.at(f"line {number}").run("index.line", lambda: _pair(path, number, line))
+        if pair is not UNKNOWN:
+            entries.append(pair)
     return entries
 
 
@@ -141,48 +156,88 @@ def indexed_receipts(base: str) -> list:
     return [(receipt.path, receipt.doc) for receipt in _walk(base, read_index(base))]
 
 
-def _walk(base: str, index: set) -> list:
+def _safe_path(base, path, directory=False):
+    real = None if directory else os.path.realpath(path)
+    if os.path.islink(path) or (not directory and os.path.commonpath([base, real]) != base):
+        refuse("receipt_symlink", path)
+
+
+def _membership(path, digest, relative, index):
+    if (digest, relative) not in index:
+        refuse(
+            "receipt_not_indexed",
+            f"{path} sha256={digest} (the review runner's index names no receipt with these bytes here)",
+        )
+
+
+def _parse(path, data):
+    try:
+        return json.loads(data.decode("utf-8"))
+    except ValueError:
+        refuse("receipt_unparseable", path)
+
+
+def _walk(base: str, index: set, graph=None, index_errors=()) -> list:
     found = []
 
     def unlistable(error):
-        refuse("receipt_unreadable", str(getattr(error, "filename", None)))
+        path = str(getattr(error, "filename", None))
+        scope = Scope(graph, os.path.relpath(path, base) if graph else ".")
+        scope.run("directory", lambda: refuse("receipt_unreadable", path))
 
     for root, dirs, files in os.walk(base, followlinks=False, onerror=unlistable):
         # Sorted in place, so the first refusal names the same receipt on every filesystem.
         dirs.sort()
         for name in dirs:
             path = os.path.join(root, name)
-            if os.path.islink(path):
-                refuse("receipt_symlink", path)
+            scope = Scope(graph, os.path.relpath(path, base) if graph else ".")
+            scope.run("directory", lambda: _safe_path(base, path, True))
         for name in sorted(files):
             if not name.endswith(".json"):
                 continue
             path = os.path.join(root, name)
-            real = os.path.realpath(path)
-            if os.path.islink(path) or os.path.commonpath([base, real]) != base:
-                refuse("receipt_symlink", path)
+            if not graph:
+                _safe_path(base, path)
             relative = os.path.relpath(path, base).replace(os.sep, "/")
+            scope = Scope(graph, relative)
+            if graph and scope.run("path", lambda: _safe_path(base, path)) is UNKNOWN:
+                scope.block(["bytes", "membership", "json"], [scope.key("path")])
+                if name == RECEIPT:
+                    found.append(Receipt(path, relative, UNKNOWN, UNKNOWN))
+                continue
             # After the symlink check: a link at the waiver's path still refuses.
             if DIVERGENCE_WAIVER.fullmatch(relative):
                 continue
             if name != RECEIPT:
-                refuse("receipt_unrecognised", f"{path} (only review-run.json written by scripts/review run counts)")
-            data = _read_bytes(path, "receipt_unparseable", single_link=True)
+                scope.run("filename", lambda: refuse(
+                    "receipt_unrecognised", f"{path} (only review-run.json written by scripts/review run counts)"))
+                continue
+            data = scope.run("bytes", lambda: _read_bytes(path, "receipt_unparseable", single_link=True))
+            if data is UNKNOWN:
+                scope.block(["membership", "json"], [scope.key("bytes")])
+                found.append(Receipt(path, relative, UNKNOWN, UNKNOWN))
+                continue
             digest = hashlib.sha256(data).hexdigest()
-            if (digest, relative) not in index:
-                refuse(
-                    "receipt_not_indexed",
-                    f"{path} sha256={digest} (the review runner's index names no receipt with these bytes here)",
-                )
-            try:
-                doc = json.loads(data.decode("utf-8"))
-            except ValueError:
-                refuse("receipt_unparseable", path)
+            scope.run("membership", lambda: _membership(path, digest, relative, index), index_errors)
+            doc = scope.run("json", lambda: _parse(path, data))
             found.append(Receipt(path, relative, digest, doc))
     return found
 
 
-def _refuse_gone(base: str, lines: list, receipts: list) -> None:
+def _present_or_retired(base, relative, number, lines, present):
+    if relative in present:
+        return
+    directory, kind = file_siblings.place(relative)
+    source = f"{directory}/{RECEIPT}"
+    if kind and source in present and (present[source], source) in lines[number + 1:]:
+        return
+    refuse(
+        "receipt_indexed_file_missing",
+        f"{os.path.join(base, relative)} (the index names a receipt the store no longer holds)",
+    )
+
+
+def _refuse_gone(base: str, lines: list, receipts: list, graph=None, blockers=()) -> None:
     """Refuse a store whose index names a receipt file that is no longer there.
 
     Reading on without it could let an older round, or the receipt a sibling
@@ -193,16 +248,16 @@ def _refuse_gone(base: str, lines: list, receipts: list) -> None:
     present = {receipt.relative: receipt.digest for receipt in receipts}
     last = {relative: number for number, (_, relative) in enumerate(lines)}
     for relative, number in sorted(last.items()):
-        if relative in present or relative.rpartition("/")[2] != RECEIPT:
+        if relative.rpartition("/")[2] != RECEIPT:
             continue
-        directory, kind = file_siblings.place(relative)
-        source = f"{directory}/{RECEIPT}"
-        if kind and source in present and (present[source], source) in lines[number + 1:]:
-            continue
-        refuse(
-            "receipt_indexed_file_missing",
-            f"{os.path.join(base, relative)} (the index names a receipt the store no longer holds)",
-        )
+        needs = blockers
+        if graph:
+            directory, kind = file_siblings.place(relative)
+            source = f"{directory}/{RECEIPT}"
+            if kind and relative not in present and present.get(source) is UNKNOWN:
+                needs = [*needs, (source, "bytes", "")]
+        Scope(graph, relative).run("presence", lambda: _present_or_retired(
+            base, relative, number, lines, present), needs)
 
 
 def _refusing(call):
@@ -239,6 +294,35 @@ def _snapshot(found) -> list:
     return sorted((path, json.dumps(doc, sort_keys=True)) for path, doc in found)
 
 
+def _same_inventory(real, receipts, found):
+    if _snapshot(found) != _snapshot((receipt.path, receipt.doc) for receipt in receipts):
+        refuse("receipt_store_changed", f"{real} (the receipts given are not the ones the store holds)")
+
+
+def diagnose(store: str, *, guard_patterns, found: list | None = None,
+             store_check: StoreCheck | None = None) -> DiagnosticReport:
+    """Observe independent checks of a fresh inventory; never supply replacements."""
+    graph = Graph(_refusing)
+    root = Scope(graph)
+    real = root.run("root", lambda: (store_check.check_root(store) if store_check is not None
+                                    else _check_folder(store)))
+    if real is UNKNOWN:
+        root.block(["inventory"], [root.key("root")])
+        return graph.report()
+    lines = _index_lines(real, graph)
+    index_errors = [c.id for c in graph.results.values() if c.refusal]
+    receipts = _walk(real, set(lines), graph, index_errors)
+    unseen = [c.id for c in graph.results.values() if c.refusal and c.id[1] in ("directory", "path")]
+    if index_errors or unseen:
+        root.block(["inventory"], index_errors + unseen)
+    _refuse_gone(real, lines, receipts, graph, index_errors + unseen)
+    if found is not None:
+        unknown = [(r.relative, "json", "") for r in receipts if r.doc is UNKNOWN]
+        root.run("snapshot", lambda: _same_inventory(real, receipts, found), unseen + unknown)
+    file_siblings.diagnose(real, receipts, guard_patterns, graph, index_errors + unseen)
+    return graph.report()
+
+
 def _verified(store: str, found: list, guard_patterns) -> file_siblings.Verified:
     """The siblings of the store as it is now; ``found`` must be all of its receipts.
 
@@ -249,8 +333,7 @@ def _verified(store: str, found: list, guard_patterns) -> file_siblings.Verified
     real, receipts = _read_store(store)
 
     def run() -> file_siblings.Verified:
-        if _snapshot(found) != _snapshot((receipt.path, receipt.doc) for receipt in receipts):
-            refuse("receipt_store_changed", f"{real} (the receipts given are not the ones the store holds)")
+        _same_inventory(real, receipts, found)
         return file_siblings.verify(real, receipts, guard_patterns=guard_patterns)
 
     return _refusing(run)
