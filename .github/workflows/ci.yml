@@ -40,8 +40,8 @@ jobs:
 
   # The tree and the whole history become public with the first tag, so the
   # scan reads every commit reachable from the checked-out head (fetch-depth 0).
-  # Its person and owner words come only from the NO_PERSON_DENY secret; with
-  # the secret unset or empty the job fails.
+  # Its work-email term (the one hard person term) and private-system words come
+  # only from the NO_PERSON_DENY secret; with the secret unset or empty the job fails.
   no-person:
     name: no-person scan
     if: ${{ !github.event.repository.private }}

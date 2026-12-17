@@ -410,25 +410,19 @@ def test_an_identity_allowance_row_allows_that_identity_only(tmp_path):
     assert "README.md:1: deny-list" in output
 
 
-def test_dependency_url_allowances_do_not_allow_the_handle_in_other_files(tmp_path):
-    handle = WORKFLOW.read_text(encoding="utf-8").split("https://github.com/", 1)[1].split("/", 1)[0]
-    paths = {".github/workflows/ci.yml", "README.md"}
-    rows = [
-        line for line in (ROOT / "scripts" / "no-person-allowance.tsv").read_text(encoding="utf-8").splitlines()
-        if line.split("\t", 1)[0] in paths
-    ]
-    repo = scratch(tmp_path, {path: f"https://github.com/{handle}/ledger.git@v0.6.1\n" for path in paths})
-    with open(repo / "scripts" / "no-person-allowance.tsv", "a", encoding="utf-8") as allowance:
-        allowance.write("".join(row + "\n" for row in rows))
+def test_the_live_allowance_file_holds_no_rows_and_is_accepted(tmp_path):
+    # The owner's name and handle are not denied terms, so no row may cover them; a row
+    # added later must match something in the scan or the stale-allowance rule fails it.
+    live = (ROOT / "scripts" / "no-person-allowance.tsv").read_text(encoding="utf-8")
+    rows = [line for line in live.splitlines() if line and not line.startswith("#")]
+    assert rows == [], "the live allowance file must carry no row; found %d" % len(rows)
+    repo = scratch(tmp_path)
+    (repo / "scripts" / "no-person-allowance.tsv").write_text(live, encoding="utf-8")
     git(repo, "add", "-A")
-    code, output = scan(repo, deny=handle)
-    assert code == 0, "the two pinned dependency URL allowances must both be used: " + output
-    (repo / "notes.md").write_text(f"{handle}\n", encoding="utf-8")
-    git(repo, "add", "-A")
-    code, output = scan(repo, deny=handle)
-    assert code == 1, "a dependency URL allowance leaked to another file"
-    assert "notes.md:1: deny-list" in output.splitlines()
-    assert handle not in output.lower()
+    git(repo, "commit", "-q", "-m", "chore: live allowance file")
+    code, output = scan(repo)
+    assert code == 0, "an allowance file with only comments must be valid: " + output
+    assert "stale allowance" not in output
 
 
 def test_a_stale_allowance_row_fails(tmp_path):

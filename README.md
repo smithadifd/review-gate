@@ -704,7 +704,7 @@ The runtime needs Python 3.11 or later, `gh` on `PATH`, and PyYAML; without PyYA
 refuses `pyyaml_missing`.
 
 This repository is public; CI runs on GitHub-hosted runners. Every job retains a condition that
-disables it if the repository becomes private. The no-person scan reads its person and owner words
+disables it if the repository becomes private. The no-person scan reads its work-email term (the one hard person term) and its private-system words
 from the `NO_PERSON_DENY` secret and fails in CI when it is unset. It checks the index and history.
 History means commits reachable from HEAD: their message, author, committer, paths and blobs;
 not read: tag objects, other refs, commit header fields other than author and committer, and bytes
