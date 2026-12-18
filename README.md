@@ -6,21 +6,84 @@ live GitHub reads. It never reads the pull request body as an input.
 
 ## Install
 
-review-gate is a Python command, not a Claude plugin, so it has no marketplace entry. Install the
-released tag with pipx, then set the two environment lines in the shell that runs it. Replace each
-placeholder with an absolute path:
+review-gate is a Python command, not a Claude plugin, so it has no marketplace entry. It needs
+Python 3.11 or newer. Install a release tag with pipx, then set the two environment lines in the
+shell that runs it. Replace each placeholder with an absolute path:
 
 ```sh
-pipx install 'review-gate @ git+https://github.com/smithadifd/review-gate.git@v0.7.0'
+pipx install 'review-gate @ git+https://github.com/smithadifd/review-gate.git@vX.Y.Z'
 export PYTHONPATH=<ledger-hooks plugin root>
 export LEDGER_DB=<file>
 ```
 
-It reads the ledger through the ledger-hooks plugin that the public harness default installs; put
-that plugin's root on `PYTHONPATH` as an absolute entry (see Status). The accepted ledger-hooks
+`vX.Y.Z` is a release tag. This command prints the newest one (it needs `git` and the network):
+
+```sh
+git ls-remote --tags --refs --sort=-v:refname https://github.com/smithadifd/review-gate.git 'v*' | sed -n '1s|.*refs/tags/||p'
+```
+
+Without pipx, install the same tag into a virtual environment made with a Python 3.11 or newer
+(here `python3.12`), and run the command from that environment's `bin` folder, by its full path or
+with that folder on your `PATH`:
+
+```sh
+mkdir -p ~/review-gate-venv
+cd ~/review-gate-venv
+python3.12 -m venv .venv
+.venv/bin/python -m pip install 'review-gate @ git+https://github.com/smithadifd/review-gate.git@vX.Y.Z'
+```
+
+The command is then `~/review-gate-venv/.venv/bin/review-gate`. pip may also print a notice that a
+new release of pip is available; it does not affect the install.
+
+It reads the ledger through the ledger-hooks plugin, the ledger's own Claude Code plugin, which the
+public harness default also installs. The plugin root to put on `PYTHONPATH` is the folder Claude
+Code installed that plugin into, `$HOME/.claude/plugins/cache/<marketplace>/ledger-hooks/<version>`:
+`<marketplace>` is `ledger-plugins` when you added the ledger repository's own marketplace and
+`harness-core` when the plugin came with the harness, and `<version>` is the installed plugin's
+version folder. This lists the installed copies:
+
+```sh
+ls -d "$HOME"/.claude/plugins/cache/*/ledger-hooks/*/
+```
+
+Put the one you use on `PYTHONPATH` as an absolute path, for example
+`export PYTHONPATH="$HOME/.claude/plugins/cache/ledger-plugins/ledger-hooks/0.7.0"` (the shell
+expands `$HOME`); see Status for the rules it must pass. With `LEDGER_DB` set and no plugin root on
+`PYTHONPATH`, a verb refuses `ledger_plugin_missing`, exit 2. The accepted ledger-hooks
 versions are exactly `0.6.1`, `0.6.2`, `0.6.3` and `0.7.0`. The manifest's version must be one of
 them, and the imported ledger package must report the same version as the manifest; any other
 version, a range or a prefix refuses `ledger_version_unsupported`.
+
+**Check the install.** review-gate has no `--version` or `--help`: both refuse `command_unknown`,
+exit 2, and the usage line they print names only the retired `merge` verb. To check that the
+command, the plugin root and the database are all found, look up the item of any pull request URL,
+with `PYTHONPATH` set as above and `LEDGER_DB` naming your existing ledger database:
+
+```sh
+review-gate item --pr https://github.com/OWNER/REPO/pull/1 --lookup
+```
+
+The lookup is read-only. On a ledger that has no item for that pull request it prints
+`pr_item_missing: ...` on standard error and exits 3: that is the expected answer, because
+everything it needs was found and read. If an item links that pull request, it prints the item's
+id and exits 0. Any other refusal exits 2 and starts with the name of what is wrong, such as
+`ledger_plugin_missing` or `ledger_db_relative`.
+
+**Upgrade or roll back.** Install the tag you want over the one you have, newer or older:
+
+```sh
+pipx install --force 'review-gate @ git+https://github.com/smithadifd/review-gate.git@vX.Y.Z'
+```
+
+In the virtual environment, run its `.venv/bin/python -m pip install` line again, with that tag,
+from the folder that holds `.venv`. Before you move, read the accepted ledger-hooks versions in the
+README at the tag you move to: a ledger-hooks plugin outside that list refuses
+`ledger_version_unsupported`.
+
+**Uninstall.** Run `pipx uninstall review-gate`, or delete the virtual environment's folder
+(`~/review-gate-venv` above). Then delete the `PYTHONPATH` and `LEDGER_DB` lines from wherever you
+set them. Neither step touches the ledger database or the ledger-hooks plugin.
 
 **Status: bare CLI merge retired globally in 0.5.0.** Valid `review-gate merge`, `python3 -m review_gate merge`
 and direct `review_gate.cli.main` merge calls now refuse `cli_merge_requires_policy_entry`,
@@ -34,9 +97,11 @@ For those verbs, set `LEDGER_DB` to an absolute database file; unset or empty re
 `guard_set_missing`), and a relative spelling refuses `ledger_db_relative`.
 The variable names a file, never policy. The runtime loads ledger (one of the accepted ledger-hooks versions, above) from the ledger-hooks
 plugin root on `PYTHONPATH`, not from a checkout-local `ledger/` or a vendored copy. The plugin
-root is an absolute `PYTHONPATH` entry (or its `plugins/ledger-hooks`), never the current directory
-or `sys.path[0]`, and it must pass stage 1's directory checks (git trees, lane roots, temp roots,
-sandbox write roots) before anything in it is read or imported. No database opens before stage 1 admission;
+root is an absolute `PYTHONPATH` entry, never the current directory or `sys.path[0]`, and it must
+pass stage 1's directory checks (git trees, lane roots, temp roots, sandbox write roots) before
+anything in it is read or imported. An entry's `plugins/ledger-hooks` is also tried, which is where
+the plugin sits in a copy of the ledger repository; a git clone of that repository is a git tree,
+so it fails those checks, and the installed plugin's folder is the one to use. No database opens before stage 1 admission;
 read stages use fresh read-only connections. Receipt writing and indexed-store import use the same admission.
 
 Receipt admission requires caller-owned guard patterns. Construct library records with
