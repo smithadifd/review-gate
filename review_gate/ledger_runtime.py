@@ -23,6 +23,7 @@ strings, never a range or a prefix). The package's ``__init__`` must run
 before its ``__version__`` can be compared, so a root whose package differs
 from its manifest has already run when it is refused
 (``ledger_version_unsupported``). It refuses on every call, not only the first.
+A refused fresh load leaves no new ``ledger`` modules behind.
 
 The check is injectable as stage 1's is: the command uses
 ``StoreCheck.shipped()`` (the process environment and the shipped root
@@ -87,6 +88,17 @@ def _candidates(check):
     return roots
 
 
+def _ledger_modules():
+    return {name for name in tuple(sys.modules) if name == "ledger" or name.startswith("ledger.")}
+
+
+def _check_version(module, version):
+    actual = getattr(module, "__version__", None)
+    if not isinstance(actual, str) or actual != version:
+        refuse("ledger_version_unsupported",
+               f"the ledger package version must equal the manifest's {version}")
+
+
 def load_ledger(check=None):
     check = StoreCheck.shipped() if check is None else check
     roots = _candidates(check)
@@ -101,6 +113,8 @@ def load_ledger(check=None):
         metadata = json.loads(manifest.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         refuse("ledger_plugin_invalid", "the ledger-hooks manifest is unreadable")
+    if not isinstance(metadata, dict):
+        refuse("ledger_plugin_invalid", "the ledger-hooks manifest is not a JSON object")
     version = metadata.get("version")
     if metadata.get("name") != "ledger-hooks" or not isinstance(version, str) or version not in SUPPORTED_VERSIONS:
         refuse("ledger_version_unsupported", f"ledger-hooks version must be one of {_accepted()}")
@@ -109,23 +123,27 @@ def load_ledger(check=None):
         refuse("ledger_plugin_invalid", "the plugin ledger package must be local to its root")
     existing = sys.modules.get("ledger")
     if existing is not None:
-        if Path(existing.__file__).resolve() != package / "__init__.py":
+        origin = getattr(existing, "__file__", None)
+        if origin is None or Path(origin).resolve() != package / "__init__.py":
             refuse("ledger_origin_invalid", "a different ledger package is already imported")
-        module = existing
-    else:
-        spec = importlib.util.spec_from_file_location(
-            "ledger", package / "__init__.py", submodule_search_locations=[str(package)]
-        )
-        module = importlib.util.module_from_spec(spec)
-        sys.modules["ledger"] = module
-        try:
-            spec.loader.exec_module(module)
-        except BaseException:
-            del sys.modules["ledger"]
-            raise
-    if module.__version__ != version:
-        refuse("ledger_version_unsupported",
-               f"the ledger package version must equal the manifest's {version}")
+        _check_version(existing, version)
+        return existing
+
+    spec = importlib.util.spec_from_file_location(
+        "ledger", package / "__init__.py", submodule_search_locations=[str(package)]
+    )
+    module = importlib.util.module_from_spec(spec)
+    before = _ledger_modules()
+    sys.modules["ledger"] = module
+    try:
+        spec.loader.exec_module(module)
+        _check_version(module, version)
+    except BaseException:
+        for name in _ledger_modules() - before:
+            del sys.modules[name]
+        if "ledger" in before:
+            sys.modules["ledger"] = None
+        raise
     return module
 
 

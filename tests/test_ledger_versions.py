@@ -9,9 +9,11 @@ import sys
 import uuid
 
 import pytest
+import yaml
 
 from ledger_rig import plugin_check_for
-from review_gate.ledger_runtime import load_ledger
+from rig import make_store
+from review_gate.ledger_runtime import SUPPORTED_VERSIONS, load_ledger
 from review_gate.refusal import Refusal
 
 ACCEPTED = ["0.6.1", "0.6.2", "0.6.3", "0.7.0"]
@@ -23,7 +25,7 @@ NEIGHBOURS = ["0.6.0", "0.7.1", "0.7.1-dev", "0.7", "v0.7.0", "0.7.0 ", "1.0.0",
 
 
 def build_root(plugin, manifest_version, package_version, marker, name="ledger-hooks"):
-    """A plugin root beside the session's own (so it passes the directory checks) whose package records that it ran."""
+    """Build a sibling of a trusted directory whose package records each execution."""
     root = plugin.parent / f"versions-{uuid.uuid4().hex}"
     (root / ".claude-plugin").mkdir(parents=True, mode=0o700)
     root.chmod(0o700)
@@ -31,7 +33,8 @@ def build_root(plugin, manifest_version, package_version, marker, name="ledger-h
         json.dumps({"name": name, "version": manifest_version}))
     (root / "ledger").mkdir()
     (root / "ledger" / "__init__.py").write_text(
-        f"open({str(marker)!r}, 'w').write('executed')\n__version__ = {package_version!r}\n")
+        f"with open({str(marker)!r}, 'a') as marker:\n    marker.write('executed\\n')\n"
+        f"__version__ = {package_version!r}\n")
     return root
 
 
@@ -39,6 +42,17 @@ def refusal(check):
     with pytest.raises(Refusal) as exc:
         load_ledger(check)
     return exc.value
+
+
+def test_ci_ledger_versions_match_the_loader_and_accepted_cases():
+    workflow = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ci.yml"
+    jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
+    matrices = [job.get("strategy", {}).get("matrix", {}) for job in jobs.values()]
+    versions = [matrix["ledger-version"] for matrix in matrices if "ledger-version" in matrix]
+    assert versions, "no CI job tests ledger versions"
+    for cells in versions:
+        assert isinstance(cells, list)
+        assert set(cells) == SUPPORTED_VERSIONS == set(ACCEPTED)
 
 
 @pytest.mark.parametrize("version", ACCEPTED)
@@ -66,24 +80,27 @@ def test_a_neighbouring_version_refuses_before_anything_runs(ledger_rig, tmp_pat
 
 
 @pytest.mark.parametrize("manifest_version, package_version", [("0.6.3", "0.7.0"), ("0.7.0", "0.6.3")])
-def test_a_package_that_differs_from_its_manifest_refuses(ledger_rig, tmp_path, monkeypatch,
-                                                          manifest_version, package_version):
-    root = build_root(ledger_rig.plugin, manifest_version, package_version, tmp_path / "ran")
-    monkeypatch.delitem(sys.modules, "ledger")
-    found = refusal(plugin_check_for(ledger_rig.plugin_check, root))
+def test_a_package_that_differs_from_its_manifest_refuses(tmp_path, monkeypatch, manifest_version, package_version):
+    store = make_store(tmp_path)
+    root = build_root(store.root, manifest_version, package_version, tmp_path / "ran")
+    monkeypatch.delitem(sys.modules, "ledger", raising=False)
+    found = refusal(plugin_check_for(store.check, root))
     assert found.name == "ledger_version_unsupported", found.line()
     assert manifest_version in found.detail, found.line()
+    assert "ledger" not in sys.modules
 
 
-def test_a_second_call_on_a_refused_root_refuses_again(ledger_rig, tmp_path, monkeypatch):
-    # After the first refusal the package is still imported, so the second call takes the
-    # already-imported path; it must hold that module to the manifest's version as well.
-    root = build_root(ledger_rig.plugin, "0.6.3", "0.7.0", tmp_path / "ran")
-    check = plugin_check_for(ledger_rig.plugin_check, root)
-    monkeypatch.delitem(sys.modules, "ledger")
-    assert refusal(check).name == "ledger_version_unsupported"
-    assert "ledger" in sys.modules
-    assert refusal(check).name == "ledger_version_unsupported"
+def test_a_second_call_on_a_refused_root_refuses_again(tmp_path, monkeypatch):
+    # The refused package isn't cached: each call runs it and checks its version afresh.
+    store = make_store(tmp_path)
+    marker = tmp_path / "ran"
+    root = build_root(store.root, "0.6.3", "0.7.0", marker)
+    check = plugin_check_for(store.check, root)
+    monkeypatch.delitem(sys.modules, "ledger", raising=False)
+    for _ in range(2):
+        assert refusal(check).name == "ledger_version_unsupported"
+        assert "ledger" not in sys.modules
+    assert marker.read_text().splitlines() == ["executed", "executed"]
 
 
 def test_a_second_call_on_an_accepted_root_returns_the_same_module(ledger_rig, tmp_path, monkeypatch):
