@@ -14,6 +14,7 @@ import pytest
 from ledger_rig import installed_version, plugin_check_for
 from rig import make_store, write_roots
 from test_ledger_records import refused
+from test_ledger_versions import build_root
 from review_gate.ledger_runtime import load_ledger
 from review_gate.refusal import Refusal
 from review_gate.store import StoreCheck
@@ -116,6 +117,17 @@ def test_plugin_root_under_a_temp_root_refuses(ledger_rig, tmp_path, where):
     gettempdir = (lambda: str(r.plugin.parent)) if where == "gettempdir" else base.gettempdir
     check = StoreCheck(temp_roots, base.sandbox_roots_file, environ=environ, gettempdir=gettempdir)
     refused_root("receipt_store_in_temp_root", check, r.plugin)
+
+
+def test_refused_first_candidate_does_not_fall_through(tmp_path, monkeypatch):
+    store = make_store(tmp_path)
+    first = plant(store.lane_tmp / "plugin", tmp_path / "planted")
+    marker = tmp_path / "ran"
+    second = build_root(store.root, "0.7.0", "0.7.0", marker)
+    monkeypatch.delitem(sys.modules, "ledger", raising=False)
+    check = plugin_check_for(store.check, first, second)
+    refused_root("receipt_store_in_temp_root", check, first)
+    assert not marker.exists()
 
 
 def test_plugin_root_under_a_sandbox_write_root_refuses(ledger_rig, tmp_path):
