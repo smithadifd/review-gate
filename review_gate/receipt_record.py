@@ -3,12 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import sys
-from types import SimpleNamespace
 
 from .grammar import parse_record_args
 from .receipt_document import CAP, has_repeats, project_document, verify_repeats
-from .receipt_import import _recorded
-from .receipt_writer import write_receipt, stored_peers
+from .receipt_writer import recorded_receipt, stored_peers, write_receipt
 from .refusal import Refusal, refuse
 
 
@@ -29,11 +27,9 @@ def _known(records, store_check, derived, digest):
     document's receipt, whatever its provenance or recorded base.
     """
     fields = derived.fields
-    pr = SimpleNamespace(key=fields["repo"], number=fields["pr"])
-    slot = (fields["lane"], fields["round"], fields["head"], digest)
     store_check.check(records.database_paths())
     with records._open() as lg:
-        known = next((e for e in lg.events(kind="review.receipt") if slot in _recorded([e], pr)), None)
+        known = recorded_receipt(lg.events(kind="review.receipt"), fields, digest)
         if known is not None and has_repeats(derived.document):
             verify_repeats(derived.document, stored_peers(lg, records, known.item_id, fields),
                            guard_patterns=getattr(records, "guard_patterns", None))
