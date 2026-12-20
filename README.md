@@ -312,10 +312,10 @@ a later-round approval can correct either failure. Approved and changes-requeste
 Crashed and unparseable newest rounds never fall back.
 Block findings each need their own standing waiver. Every document harden, including one
 collapsed into a block on the same id in the event, needs an exact-source child outside
-`--items`; a block waiver does not answer it. Links naming the pull request still
-refuse; any link type to the row other than a repeated `item` link still refuses; an
-`item` link that repeats the current `child-of` parent is accepted and is not an
-identity or an anchor. GitHub URL identity uses the hostname,
+`--items`; a block waiver does not answer it. Links that name the pull request still
+refuse; any link type other than `child-of` and `item` whose target is the row still
+refuses; an `item` link to the row is accepted and is neither an identity nor an
+anchor; the latest `child-of` link alone sets the parent. GitHub URL identity uses the hostname,
 ignoring userinfo, case, one terminal dot and one `www.` prefix; only `github.com` and
 `api.github.com` count, with `/repos/` required on the API host. HTTPS permits no port or
 443, HTTP no port or 80, and schemeless links no port, 80 or 443; other schemes and ports
