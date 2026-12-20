@@ -256,6 +256,8 @@ def test_hardening_needs_exact_current_child_not_closing_item(ledger_rig):
     r.documented_receipt("claude")
     source = f"{ITEM}:harden:{document_id('f.py:1#x')}"
     r.append("item.created", {"type": "ticket", "title": "Follow-up", "source": source}, item="it-followup")
+    r.append("item.linked", {"rel": "item", "target": ITEM}, item="it-followup")
+    refused("hardening_missing", r.port.hardening, r.subject, ITEM)
     r.append("item.linked", {"rel": "child-of", "target": ITEM}, item="it-followup")
     assert r.port.hardening(r.subject, ITEM)
     refused("hardening_missing", r.port.hardening, replace(r.subject, items=(ITEM, "it-followup")), ITEM)
@@ -270,22 +272,30 @@ def hardening_rig(ledger_rig):
     return r
 
 
-@pytest.mark.parametrize("rel,form", [
-    ("pr", "url"), ("pr", "qualified"), ("url", "url"), ("url", "qualified"),
-    ("item", "alias"),
-])
+def test_hardening_item_link_to_current_parent_still_covers(hardening_rig):
+    r = hardening_rig
+    before = r.port.hardening(r.subject, ITEM)
+    r.append("item.linked", {"rel": "item", "target": ITEM}, item="it-followup")
+    after = r.port.hardening(r.subject, ITEM)
+    assert [child for child, _ in after[1][0][2]] == ["it-followup"]
+    assert after != before, "the parent item link must remain in the hardening evidence"
+
+
+@pytest.mark.parametrize("rel", ["pr", "url", "item"])
+@pytest.mark.parametrize("form", ["url", "qualified"])
 @pytest.mark.parametrize("upper", [False, True])
 def test_hardening_excludes_child_identifying_this_pr(hardening_rig, rel, form, upper):
     r = hardening_rig
     repo = r.subject.repo.upper() if upper else r.subject.repo
     target = (f"https://github.com/{repo}/pull/{r.subject.number}" if form == "url"
-              else f"{repo}#{r.subject.number}" if form == "qualified" else ITEM)
+              else f"{repo}#{r.subject.number}")
+    r.append("item.linked", {"rel": "item", "target": ITEM}, item="it-followup")
     r.append("item.linked", {"rel": rel, "target": target}, item="it-followup")
     refused("hardening_missing", r.port.hardening, r.subject, ITEM)
 
 
-@pytest.mark.parametrize("rel", ["url", "pr", "blocks", "duplicate-of", "item"])
-def test_hardening_item_alias_in_any_link_type_refuses(hardening_rig, rel):
+@pytest.mark.parametrize("rel", ["url", "pr", "blocks", "duplicate-of"])
+def test_hardening_other_links_to_parent_refuse(hardening_rig, rel):
     r = hardening_rig
     r.append("item.linked", {"rel": rel, "target": ITEM}, item="it-followup")
     refused("hardening_missing", r.port.hardening, r.subject, ITEM)
@@ -589,6 +599,7 @@ def test_hardening_added_child_changes_successful_read(hardening_rig):
 
 def test_hardening_reparented_child_refuses_next_read(hardening_rig):
     r = hardening_rig
+    r.append("item.linked", {"rel": "item", "target": ITEM}, item="it-followup")
     assert r.port.hardening(r.subject, ITEM)[1][0][2][0][0] == "it-followup"
     r.append("item.created", {"type": "ticket", "title": "Other parent"}, item="it-other")
     r.append("item.linked", {"rel": "child-of", "target": "it-other", "moved_from": ITEM},

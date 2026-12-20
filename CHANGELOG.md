@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.1 — 2026-12-19
+
+- Count a hardening follow-up when an `item` link repeats its current `child-of` parent. An `item` link alone cannot establish parentage, and links identifying the pull request still disqualify the follow-up.
+
 ## 0.9.0 — 2026-12-16
 
 - Add `file_store.diagnose` to report independent receipt and sibling failures and identify checks blocked by missing evidence. Strict readers still stop at their first refusal.
