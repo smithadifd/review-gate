@@ -420,9 +420,10 @@ class LedgerRecords:
                                 # A damaged link cannot prove a separate follow-up.
                                 continue
                             if any(
-                                # The required parent link is structural, not self-identity.
+                                # An item link can repeat the parent, but only child-of
+                                # establishes the current parent below.
                                 link.payload["rel"] != "child-of"
-                                and (link.payload["target"] == item
+                                and ((link.payload["target"] == item and link.payload["rel"] != "item")
                                      or identifies_pr(link.payload["target"]))
                                 for link in links
                             ):
