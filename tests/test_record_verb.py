@@ -61,6 +61,50 @@ def test_a_live_document_writes_one_receipt_and_its_attachment(ledger_rig, recor
     assert "imported_from" not in receipt.payload
 
 
+def test_record_stamps_receipt_and_attachment(ledger_rig, record, monkeypatch):
+    r = ledger_rig
+    monkeypatch.setenv("LEDGER_OPERATOR", "operator")
+    monkeypatch.setenv("LEDGER_AGENT", "agent")
+    monkeypatch.setenv("LEDGER_SESSION", "record-session")
+    monkeypatch.setenv("LEDGER_MODEL", "writer-model")
+    monkeypatch.setenv("LEDGER_HARNESS", "other")
+    done = record(document(r))
+    assert done.code == 0, done.err
+    attachment, receipt = events(r)[-2:]
+    assert (attachment.kind, receipt.kind) == ("doc.attached", "review.receipt")
+    for event in (attachment, receipt):
+        assert event.actor == "operator/agent"
+        assert event.session == "record-session"
+        assert event.model == "writer-model"
+        assert event.harness == "review-gate"
+
+
+@pytest.mark.parametrize("empty", [False, True], ids=["unset", "empty"])
+def test_absent_stamps_are_null(ledger_rig, record, monkeypatch, empty):
+    for name in ("LEDGER_OPERATOR", "LEDGER_AGENT", "LEDGER_SESSION", "LEDGER_MODEL", "LEDGER_HARNESS"):
+        if empty:
+            monkeypatch.setenv(name, "")
+        else:
+            monkeypatch.delenv(name, raising=False)
+    done = record(document(ledger_rig))
+    assert done.code == 0, done.err
+    receipt, = receipts(ledger_rig)
+    assert (receipt.actor, receipt.model, receipt.session) == (None, None, None)
+    assert receipt.harness == "review-gate"
+
+
+def test_record_prefers_the_session_model_to_the_environment(ledger_rig, record, monkeypatch):
+    from ledger.session_model import record_hook_model, stamp
+    r = ledger_rig
+    monkeypatch.setenv("LEDGER_SESSION", "record-session")
+    monkeypatch.setenv("LEDGER_MODEL", "env-model")
+    assert record_hook_model(r.db, "record-session", "model", "hook-model", "SessionStart", stamp())
+    done = record(document(r))
+    assert done.code == 0, done.err
+    receipt, = receipts(r)
+    assert receipt.model == "hook-model"
+
+
 def test_the_same_document_again_is_already_recorded(ledger_rig, record):
     r = ledger_rig
     data = document(r)
@@ -91,15 +135,64 @@ def test_bytes_first_imported_are_already_recorded_without_calling_the_writer(le
     assert len(events(r)) == before
 
 
+def record_across_import(r, record, monkeypatch, data, after_import=None):
+    from test_receipt_import import invoke, store
+    read = receipt_record._known
+    imported = []
+
+    def read_then_import(*args):
+        found = read(*args)
+        code, _, err = invoke(r, store(r, [data]))
+        assert code == 0, err
+        if after_import:
+            after_import()
+        imported.extend(events(r))
+        return found
+
+    with monkeypatch.context() as patch:
+        patch.setattr(receipt_record, "_known", read_then_import)
+        done = record(data)
+    assert events(r) == imported, "record wrote events after the import"
+    return done
+
+
+def test_record_recognizes_an_import_between_read_and_lock(ledger_rig, record, monkeypatch):
+    r = ledger_rig
+    done = record_across_import(r, record, monkeypatch, document(r))
+    assert done.code == 0, done.err
+    assert done.out == f"already_recorded {r.repo.url} round=1 lane=sol\n"
+    receipt, = receipts(r)
+    assert "imported_from" in receipt.payload
+
+
+def test_locked_retry_rechecks_repeats_against_stored_peers(ledger_rig, record, monkeypatch):
+    from test_guard_inputs import repeat_documents
+    from test_receipt_writer import write
+    r = ledger_rig
+    data = repeat_documents(r)
+
+    def replace_prior():
+        # The imported repeat's finding is absent from the new prior sibling.
+        write(r, document(r, settled_from=json.loads(data)["prior_receipt"]))
+
+    done = record_across_import(r, record, monkeypatch, data, replace_prior)
+    assert done.code == 2, done.out
+    assert done.err.startswith("receipt_contradictory: repeat_untouched"), done.err
+    assert record(data).err == done.err
+
+
 def test_a_concurrent_record_of_the_same_bytes_is_reported_already_recorded(ledger_rig, record, monkeypatch):
     from review_gate.receipt_writer import write_receipt
     r = ledger_rig
     data = document(r)
     read = receipt_record._known
+    monkeypatch.setenv("LEDGER_SESSION", "second-writer")
 
     def read_then_another_writer(*args):
         found = read(*args)
-        write_receipt(data, records=r.port, store_check=r.store.check)
+        with monkeypatch.context() as patch:
+            patch.setenv("LEDGER_SESSION", "first-writer")
+            write_receipt(data, records=r.port, store_check=r.store.check)
         return found
     monkeypatch.setattr(receipt_record, "_known", read_then_another_writer)
     before, receipts_before = len(events(r)), len(receipts(r))
@@ -108,6 +201,7 @@ def test_a_concurrent_record_of_the_same_bytes_is_reported_already_recorded(ledg
     assert done.out == f"already_recorded {r.repo.url} round=1 lane=sol\n"
     assert len(receipts(r)) == receipts_before + 1
     assert len(events(r)) == before + 2, "one receipt and its attachment, written once"
+    assert receipts(r)[0].session == "first-writer"
 
 
 def test_closed_standard_input_refuses_as_empty(ledger_rig, record, monkeypatch, capsys):

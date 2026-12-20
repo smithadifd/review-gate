@@ -13,7 +13,7 @@ from .grammar import parse_import_args
 from .ledger_runtime import ledger_module
 from .receipt_document import DIGEST, has_repeats, project_document, parse_document
 from .receipt_cells import require_guard_patterns
-from .receipt_writer import admitted_writer, append_receipt, prepare_receipt, stored_peers
+from .receipt_writer import admitted_writer, append_receipt, prepare_receipt, receipt_key, stored_peers
 from .records import Subject
 from .refusal import Refusal, refuse
 
@@ -109,13 +109,8 @@ def _documents(directory, pr, store_check, *, guard_patterns=None):
 
 def _recorded(events, pr):
     """This pull request's receipts on the item, by slot (lane, round, head) and document digest."""
-    return {(e.payload["lane"], e.payload["round"], e.payload["head"], e.payload["doc_sha256"])
-            for e in events if (e.payload["repo"], e.payload["pr"]) == (pr.key, pr.number)}
-
-
-def _slot(row):
-    digest, _, derived = row
-    return (derived.fields["lane"], derived.fields["round"], derived.fields["head"], digest)
+    return {receipt_key(e.payload) for e in events
+            if (e.payload["repo"], e.payload["pr"]) == (pr.key, pr.number)}
 
 
 def run(argv, *, records, gh, store_check, out, err):
@@ -141,8 +136,8 @@ def run(argv, *, records, gh, store_check, out, err):
             # A digest already recorded for its slot is that document's receipt, whatever its
             # provenance or recorded base: it is skipped, never written again or compared.
             recorded = _recorded(events, args.pr)
-            previous = {slot[3] for slot in recorded}
-            pending = [row for row in documents if _slot(row) not in recorded]
+            previous = {slot[-1] for slot in recorded}
+            pending = [row for row in documents if receipt_key(row[2].fields, row[0]) not in recorded]
             bases = {}
             for _, _, derived in pending:
                 head = derived.fields["head"]
@@ -168,6 +163,7 @@ def run(argv, *, records, gh, store_check, out, err):
                 projected.append(preview)
                 preview_documents[preview.id] = data
             written = 0
+            stamps = {}
             try:
                 for digest, data, derived in pending:
                     events = records._events(lg, subject, item, current=False,
@@ -175,9 +171,9 @@ def run(argv, *, records, gh, store_check, out, err):
                     fields = prepare_receipt(derived, data, events, base=bases[derived.fields["head"]],
                                              imported_from={"store": args.store, "sha256": digest}, peers=peers,
                                              verified_documents=verified, guard_patterns=guard_patterns)
-                    append_receipt(lg, item, fields, data)
+                    append_receipt(lg, item, fields, data, stamps)
                     written += 1
-                readback = {slot[3] for slot in _recorded(lg.events(item_id=item, kind="review.receipt"), args.pr)}
+                readback = {slot[-1] for slot in _recorded(lg.events(item_id=item, kind="review.receipt"), args.pr)}
                 # Receipts recorded before this run (live or another store's) stay; the run adds the index's.
                 if readback != previous | expected:
                     refuse("import_readback_mismatch",

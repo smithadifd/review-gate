@@ -109,8 +109,8 @@ def test_import_readback_sees_a_receipt_that_was_not_recorded(ledger_rig, monkey
     directory = store(r, [document(r, lane="claude", served_model="claude-opus-x"), lost])
     append = importing.append_receipt
 
-    def losing_one(lg, item, fields, data):
-        return None if data == lost else append(lg, item, fields, data)
+    def losing_one(lg, item, fields, data, stamps):
+        return None if data == lost else append(lg, item, fields, data, stamps)
 
     monkeypatch.setattr(importing, "append_receipt", losing_one)
     code, out, err = run_import(r, str(directory))
@@ -126,13 +126,13 @@ def test_import_readback_sees_a_receipt_recorded_during_the_import(ledger_rig, m
     other = document(r, lane="claude", served_model="claude-opus-x")
     append = importing.append_receipt
 
-    def with_another_writer(lg, item, fields, data):
-        event = append(lg, item, fields, data)
+    def with_another_writer(lg, item, fields, data, stamps):
+        event = append(lg, item, fields, data, stamps)
         recorded = lg.events(item_id=item, kind="review.receipt")
         extra = importing.prepare_receipt(
             importing.project_document(other, guard_patterns=r.port.guard_patterns), other, recorded,
             base=r.repo.base_oid, guard_patterns=r.port.guard_patterns)
-        append(lg, item, extra, other)
+        append(lg, item, extra, other, stamps)
         return event
 
     monkeypatch.setattr(importing, "append_receipt", with_another_writer)

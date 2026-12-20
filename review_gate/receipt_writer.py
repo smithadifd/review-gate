@@ -35,13 +35,29 @@ def admitted_writer(records, store_check):
         os.close(descriptor)
 
 
+def receipt_key(fields, digest=None):
+    """Exact document in its PR slot, independent of provenance, base and attribution."""
+    return (fields["repo"], fields["pr"], fields["lane"], fields["round"], fields["head"],
+            fields["doc_sha256"] if digest is None else digest)
+
+
+def recorded_receipt(events, fields, digest):
+    key = receipt_key(fields, digest)
+    return next((event for event in events if receipt_key(event.payload) == key), None)
+
+
+def _verified_peers(events, documents):
+    parsed = {event.id: parse_document(documents[event.id]) for event in events}
+    return ReceiptPeers([(event.payload["lane"], parsed[event.id]) for event in events],
+                        events, lambda event: parsed[event.id])
+
+
 def stored_peers(lg, records, item, fields):
     """Read item-local documents through the records port's digest verification."""
     subject = Subject("", fields["repo"], fields["pr"], fields["head"], "", "", (item,))
     documents = {}
     events = records._events(lg, subject, item, current=False, verified_documents=documents)
-    return ReceiptPeers([(event.payload["lane"], parse_document(documents[event.id])) for event in events],
-                        events, lambda event: parse_document(documents[event.id]))
+    return _verified_peers(events, documents)
 
 
 class VerifiedHistory:
@@ -281,9 +297,21 @@ def _prepare_receipt(derived, data, context, *, base, imported_from=None, horizo
     return fields, dependencies
 
 
-def append_receipt(lg, item, fields, data):
+def _env(name):
+    return os.environ.get(name) or None
+
+
+def append_receipt(lg, item, fields, data, stamps):
+    """Resolve attribution at the first append and keep it for this command only."""
+    if not stamps:
+        session = _env("LEDGER_SESSION")
+        stamps.update(
+            actor=ledger_module("verbs").compose_actor(_env("LEDGER_OPERATOR"), _env("LEDGER_AGENT")),
+            session=session,
+            model=ledger_module("session_model").resolve_model(lg.path, session, _env("LEDGER_MODEL")),
+        )
     try:
-        return ledger_module("receipts").write_receipt(lg, item, fields, data, harness="review-gate")
+        return ledger_module("receipts").write_receipt(lg, item, fields, data, harness="review-gate", **stamps)
     except ledger_module("store").IdempotencyConflict:
         refuse("receipt_idempotency_conflict", "an existing receipt has different fields or attribution")
 
@@ -305,8 +333,14 @@ def write_receipt(document, *, records, store_check):
         subject = Subject(url, p["repo"], p["pr"], p["head"], "", p["changed_files_sha256"], (item,))
         documents = {}
         events = records._events(lg, subject, item, current=False, verified_documents=documents)
+        # An import or another record can land after record's read-only check.
+        known = recorded_receipt(events, p, hashlib.sha256(document).hexdigest())
+        if known is not None:
+            if has_repeats(derived.document):
+                verify_repeats(derived.document, _verified_peers(events, documents),
+                               guard_patterns=guard_patterns)
+            return Written(known, appended=False)
         fields = prepare_receipt(derived, document, events, base=derived.document.get("base"),
                                  verified_documents=documents, guard_patterns=guard_patterns)
-        recorded = {e.id for e in events}
-        event = append_receipt(lg, item, fields, document)
-        return Written(event, event.id not in recorded)
+        event = append_receipt(lg, item, fields, document, {})
+        return Written(event, appended=True)
