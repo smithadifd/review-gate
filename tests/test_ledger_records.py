@@ -607,6 +607,16 @@ def test_hardening_reparented_child_refuses_next_read(hardening_rig):
     refused("hardening_missing", r.port.hardening, r.subject, ITEM)
 
 
+def test_hardening_item_link_after_reparent_refuses_next_read(hardening_rig):
+    r = hardening_rig
+    assert r.port.hardening(r.subject, ITEM)[1][0][2][0][0] == "it-followup"
+    r.append("item.created", {"type": "ticket", "title": "Other parent"}, item="it-other")
+    r.append("item.linked", {"rel": "child-of", "target": "it-other", "moved_from": ITEM},
+             item="it-followup")
+    r.append("item.linked", {"rel": "item", "target": ITEM}, item="it-followup")
+    refused("hardening_missing", r.port.hardening, r.subject, ITEM)
+
+
 def test_hardening_removed_child_refuses_next_read(hardening_rig):
     import sqlite3
     r = hardening_rig
