@@ -263,7 +263,8 @@ def test_working_directory_ledger_package_is_not_loaded(ledger_rig, tmp_path, mo
     assert not marker.exists(), "fresh import loaded the working-directory ledger"
 
 
-def test_retry_with_different_attribution_refuses_by_name(ledger_rig):
+def test_retry_keeps_the_existing_receipt_with_different_attribution(ledger_rig):
+    from review_gate import receipt_writer
     from ledger import open_ledger
     from ledger.receipts import write_receipt
     from receipt_policy import derive_document, prepare_receipt
@@ -271,8 +272,32 @@ def test_retry_with_different_attribution_refuses_by_name(ledger_rig):
     data = document(r)
     fields = prepare_receipt(derive_document(data), data, [], base=r.repo.base_oid)
     with open_ledger(r.db, create=False) as lg:
-        write_receipt(lg, ITEM, fields, data, harness="other-runner")
-    refused(r, "receipt_idempotency_conflict", data)
+        original = write_receipt(lg, ITEM, fields, data, harness="other-runner")
+        before = lg.events()
+    result = receipt_writer.write_receipt(data, records=r.port, store_check=r.store.check)
+    assert not result.appended
+    assert result.event == original
+    with open_ledger(r.db, create=False) as lg:
+        assert lg.events() == before
+
+
+def test_ledger_writer_after_locked_check_still_conflicts(ledger_rig, monkeypatch):
+    from ledger import receipts, open_ledger
+    r = ledger_rig
+    append = receipts.write_receipt
+    landed = []
+
+    def competing_write(lg, item, fields, data, **stamps):
+        append(lg, item, fields, data, harness="other-runner")
+        landed.extend(lg.events())
+        return append(lg, item, fields, data, **stamps)
+
+    monkeypatch.setattr(receipts, "write_receipt", competing_write)
+    with pytest.raises(Refusal) as exc:
+        write(r, document(r))
+    assert exc.value.name == "receipt_idempotency_conflict"
+    with open_ledger(r.db, create=False) as lg:
+        assert lg.events() == landed
 
 
 def test_unknown_model_is_recorded_as_unknown(ledger_rig):

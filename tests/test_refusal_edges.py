@@ -6,9 +6,10 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from rig import ITEM
+from rig import ITEM, make_store
 from ledger_rig import plugin_check_for
 from test_ledger_records import corrupt_event, refused
+from test_ledger_versions import build_root
 from review_gate.ledger_records import LedgerRecords
 from review_gate.ledger_runtime import SUPPORTED_VERSIONS, load_ledger
 from review_gate.records import merge_key
@@ -43,6 +44,18 @@ def test_preimported_checkout_ledger_refuses(ledger_rig, tmp_path, monkeypatch):
     foreign.__version__ = version
     monkeypatch.setitem(sys.modules, "ledger", foreign)
     refused("ledger_origin_invalid", load_ledger, ledger_rig.plugin_check)
+
+
+@pytest.mark.parametrize("origin", ["missing", "none"])
+def test_preimported_ledger_without_a_file_refuses(tmp_path, monkeypatch, origin):
+    store = make_store(tmp_path)
+    root = build_root(store.root, "0.7.0", "0.7.0", tmp_path / "ran")
+    existing = ModuleType("ledger")
+    if origin == "none":
+        existing.__file__ = None
+    monkeypatch.setitem(sys.modules, "ledger", existing)
+    refused("ledger_origin_invalid", load_ledger, plugin_check_for(store.check, root))
+    assert sys.modules["ledger"] is existing
 
 
 def test_invalid_database_symlink_refuses(ledger_rig, tmp_path):

@@ -71,6 +71,44 @@ def test_import_keeps_bytes_as_stored_and_retries_without_events(ledger_rig):
     assert result.code == 0, result.err
 
 
+def test_import_stamps_every_receipt(ledger_rig, monkeypatch):
+    r = ledger_rig
+    monkeypatch.setenv("LEDGER_OPERATOR", "operator")
+    monkeypatch.setenv("LEDGER_AGENT", "agent")
+    monkeypatch.setenv("LEDGER_SESSION", "import-session")
+    monkeypatch.setenv("LEDGER_MODEL", "import-model")
+    monkeypatch.setenv("LEDGER_HARNESS", "other")
+    directory = store(r, [document(r), document(r, lane="claude", served_model="claude-opus-x")])
+    code, out, err = invoke(r, directory)
+    assert code == 0 and "written=2" in out, err
+    receipts = [e for e in events(r) if e.kind == "review.receipt"]
+    assert [(e.actor, e.session, e.model, e.harness) for e in receipts] == [
+        ("operator/agent", "import-session", "import-model", "review-gate")] * 2
+
+
+def test_import_keeps_the_initial_model_across_a_switch(ledger_rig, monkeypatch):
+    from ledger import receipts
+    from ledger.session_model import record_hook_model, stamp
+    r = ledger_rig
+    monkeypatch.setenv("LEDGER_SESSION", "import-session")
+    monkeypatch.setenv("LEDGER_MODEL", "env-model")
+    assert record_hook_model(r.db, "import-session", "model", "initial", "SessionStart", stamp())
+    append = receipts.write_receipt
+
+    def switch_after_first(*args, **kwargs):
+        event = append(*args, **kwargs)
+        if event.payload["lane"] == "claude":
+            assert record_hook_model(r.db, "import-session", "model", "changed", "PostModelSwitch", stamp())
+        return event
+
+    monkeypatch.setattr(receipts, "write_receipt", switch_after_first)
+    directory = store(r, [document(r), document(r, lane="claude", served_model="claude-opus-x")])
+    code, _, err = invoke(r, directory)
+    assert code == 0, err
+    assert [(e.payload["lane"], e.model) for e in events(r) if e.kind == "review.receipt"] == [
+        ("claude", "initial"), ("sol", "initial")]
+
+
 def test_import_stops_when_a_file_differs_from_its_index_line(ledger_rig):
     r = ledger_rig
     directory = store(r, [document(r)])
