@@ -452,7 +452,7 @@ in the attached bytes but do not supply receipt event fields. Use the exact name
 | `reviewed_head` | Required string | The reviewed commit: exactly 40 lowercase hex characters, equal to the head supplied to merge. |
 | `base` | Required string for a live write | The base commit used for the review comparison: 40 lowercase hex characters. `record` checks its shape, not live GitHub state. Import instead supplies its comparison's merge base. |
 | `changed_files_sha256` | Required string | 64 lowercase hex characters: the file-list digest described below, equal to merge's comparison digest. |
-| `lane` | Required string | Token matching `[a-z0-9][a-z0-9._-]{0,63}`. Merge counts distinct exact lane strings, e.g. `sol` and `claude`; there is no fixed lane-name enum. Changing only the model does not create a second lane. |
+| `lane` | Required string | Token matching `[a-z0-9][a-z0-9._-]{0,63}`. Merge counts distinct exact lane strings, e.g. `sol` and `claude`; there is no fixed lane-name enum. Changing only the model does not create a second lane. A lane here is a reviewer's name and is unrelated to the delegation repository. |
 | `tier` | Required string | Same token grammar as `lane`, e.g. `full-live`; merge does not judge the tier against the change. |
 | `round` | Required integer, ≥ 1 | This lane's review round; continues across heads of this PR, not restarted at 1. |
 | `counts_toward_cap` | Required boolean | Whether this round counts toward the review cap; it does not control whether the lane decides. |
