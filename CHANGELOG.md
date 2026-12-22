@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.2 — 2026-12-22
+
+- Accept ledger-hooks 0.8.1. The accepted versions are exactly 0.6.1, 0.6.2, 0.6.3, 0.7.0 and 0.8.1; 0.8.0 and every other version are still refused. The known limit on closing a loop-managed item whose pull request the loop linked applies with 0.8.1 as it does with 0.7.0: the ledger refuses that close (`reserved-transition:loop-close`) until the loop closes the item.
+
 ## 0.9.1 — 2026-12-19
 
 - Count a hardening follow-up when an `item` link repeats its current `child-of` parent. An `item` link alone cannot establish parentage, and links identifying the pull request still disqualify the follow-up.
