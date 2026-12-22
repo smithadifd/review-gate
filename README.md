@@ -51,7 +51,7 @@ Put the one you use on `PYTHONPATH` as an absolute path, for example
 `export PYTHONPATH="$HOME/.claude/plugins/cache/ledger-plugins/ledger-hooks/0.7.0"` (the shell
 expands `$HOME`); see Status for the rules it must pass. With `LEDGER_DB` set and no plugin root on
 `PYTHONPATH`, a verb refuses `ledger_plugin_missing`, exit 2. The accepted ledger-hooks
-versions are exactly `0.6.1`, `0.6.2`, `0.6.3` and `0.7.0`. The manifest's version must be one of
+versions are exactly `0.6.1`, `0.6.2`, `0.6.3`, `0.7.0` and `0.8.1`. The manifest's version must be one of
 them, and the imported ledger package must report the same version as the manifest; any other
 version, a range or a prefix refuses `ledger_version_unsupported`.
 
