@@ -20,18 +20,25 @@ recorded as finished.
 
 The key's state, read through the records port, is one of:
 
-- ``absent``: the intent is written first; a failed intent write refuses
-  and no merge call is made. Then the nonce, then the call.
+- ``absent``: the host's review decision is read, then the intent is
+  written; a failed intent write refuses and no merge call is made. Then the
+  nonce, then the call.
 - ``started``: an earlier run wrote the intent. GitHub is read first. A read
   showing the pull request MERGED at the head refuses ``merge_not_by_gate``
   with no call: no run finishes a started intent from a merged read, because
   only the run that made a call holds its nonce. The call is retried only when
   the read shows ``state`` OPEN, ``merged`` false, the pinned head and no
-  merge commit: the port's ``resume_intent`` is asked, its refusal meaning no
-  call, then a new nonce and the call. Anything else makes no call and refuses
+  merge commit: the host's review decision is read, then the port's
+  ``resume_intent`` is asked, its refusal meaning no call, then a new nonce
+  and the call. Anything else makes no call and refuses
   ``merge_intent_unreconciled`` (``merge_unconfirmed`` when GitHub cannot be
   read).
 - ``finished``: refuses ``merge_already_finished``.
+
+The review decision is read once, at one place for both states
+(``github.host_review_gate``). Unless GitHub answers null or ``APPROVED`` at
+the pinned head the run refuses with no intent, no resume, no nonce and no
+call, and the key's state stays as it was.
 
 A run makes at most one merge call; a retry is a later run, which passes
 stages 1 to 10 again first. A nonce that cannot be generated refuses
@@ -41,16 +48,20 @@ Exit 4 means a merge call was made and its outcome is not confirmed in the
 records (``merge_unconfirmed``, ``merge_finish_unrecorded``); every such line
 ends with ``attempt=<sha256 of the key, a NUL and the nonce>``, which a person
 can match to a merge commit's nonce and which the gate never reads back.
+When the call exited non-zero and GitHub still reads the head open and
+unmerged, the line also carries ``gh_said=``, the first line ``gh`` wrote to
+stderr that is not blank. It is for people and decides nothing.
 Exit 0 means merged and recorded.
 """
 from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import re
 import secrets
 
-from .github import OID, merged_state
+from .github import OID, host_review_gate, merged_state
 from .records import MERGE_STATES, merge_key, port_call
 from .refusal import Refusal, refuse
 
@@ -61,6 +72,8 @@ _NONCE = re.compile(r"[0-9a-f]{64}")
 _GATE_LINE = re.compile(
     r"Review-Gate-Merge: (merge:[a-z0-9_.-]+/[a-z0-9_.-]+#[1-9][0-9]*:[0-9a-f]{40}) ([0-9a-f]{64})"
 )
+_NOT_PRINTABLE_ASCII = re.compile(r"[^\x20-\x7e]")
+_SAID_CAP = 200
 
 
 def gate_line(key: str, nonce: str) -> str:
@@ -157,6 +170,22 @@ def _clean_open(read: dict, sha: str) -> bool:
     )
 
 
+def _gh_said(stderr: bytes, nonce: str) -> str:
+    """The exit-4 line's ``gh_said`` field, with its leading space, or "" when gh wrote no text.
+
+    gh gets the nonce in its arguments and could echo them, so text that
+    carries it anywhere is withheld whole. That test comes before the cut,
+    which could otherwise leave part of a nonce behind.
+    """
+    text = stderr.decode("utf-8", "replace")
+    if nonce in text:
+        return " gh_said=withheld"
+    for line in text.split("\n"):
+        if line.strip():
+            return f" gh_said={json.dumps(_NOT_PRINTABLE_ASCII.sub('?', line)[:_SAID_CAP])}"
+    return ""
+
+
 def _finish(gate, key: str, commit: str) -> int:
     args = gate.args
     try:
@@ -202,6 +231,9 @@ def stage_merge(gate) -> int:
                 f"merged={read.get('merged')!r} head={read.get('headRefOid')!r} "
                 f"merge_commit={read.get('mergeCommit')!r}; no merge call is made",
             )
+    # The one review read, for a first attempt and a retry alike, before either touches the records.
+    host_review_gate(gate.gh, pr, args.sha)
+    if state == "started":
         port_call(gate.records, "resume_intent", gate.item, key)
     else:
         try:
@@ -223,9 +255,11 @@ def stage_merge(gate) -> int:
         )
         return UNCONFIRMED
     if commit is None:
+        refused = result.returncode != 0 and _clean_open(read, args.sha)
+        said = _gh_said(result.stderr, nonce) if refused else ""
         gate.err.write(
             f"merge_unconfirmed: gh pr merge exited {result.returncode}; GitHub reads state={read.get('state')!r} "
-            f"head={read.get('headRefOid')!r} attempt={gate.attempt}\n"
+            f"head={read.get('headRefOid')!r}{said} attempt={gate.attempt}\n"
         )
         return UNCONFIRMED
     return _finish(gate, key, commit)

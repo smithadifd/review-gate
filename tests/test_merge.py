@@ -204,8 +204,9 @@ def test_the_stages_run_in_the_fixed_order(rig):
     push = next(i for i, call in enumerate(endpoints) if "event=push" in call)
     base = next(i for i, call in enumerate(endpoints) if f"compare/main...{rig.repo.head}" in call)
     second_state = max(i for i, call in enumerate(endpoints) if "changedFiles" in call)
+    (review,) = [i for i, call in enumerate(endpoints) if "reviewDecision" in call]
     merge_at = next(i for i, call in enumerate(endpoints) if call.startswith("pr merge"))
-    assert first_state < runs < push < second_state < base < merge_at
+    assert first_state < runs < push < second_state < base < review < merge_at
 
 
 def test_an_error_escaping_a_stage_is_a_named_refusal_not_a_traceback(rig):

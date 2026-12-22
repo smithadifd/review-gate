@@ -22,7 +22,7 @@ from pathlib import Path
 
 from review_gate import gate
 from review_gate.gh import GhTransport
-from review_gate.github import COMPARE_FILES_JQ, MERGED_QUERY, STATE_QUERY
+from review_gate.github import COMPARE_FILES_JQ, MERGED_QUERY, REVIEW_QUERY, STATE_QUERY
 from review_gate.records import DatabasePaths
 from review_gate.store import StoreCheck
 
@@ -240,6 +240,8 @@ class Repo:
         self.merged = {"state": "MERGED", "merged": True, "headRefOid": None, "mergeCommit": {"oid": oid("merge")}}
         # Merged-state documents answered, in order, before ``merged``.
         self.merged_first = []
+        # Answers of stage 11's review read, in order; None is one answer of no decision at the head.
+        self.reviews = None
         self.extra = {}
 
     @property
@@ -277,6 +279,12 @@ class Repo:
         if commit is not None and "message" not in commit:
             commit["message"] = f"Add a widget (#{self.number})\n\n{self.gate_line}"
         return ok({"data": {"repository": {"pullRequest": merged}}})
+
+    def review_answer(self, decision, head: str | None = None) -> dict:
+        """One review-decision answer, at the pull request's head unless ``head`` names another."""
+        return ok({"data": {"repository": {"pullRequest": {
+            "headRefOid": self.head if head is None else head, "reviewDecision": decision,
+        }}}})
 
     def argv(self, *extra, items=ITEM) -> list:
         return ["merge", self.url, self.head, "--items", items, *extra]
@@ -384,6 +392,9 @@ class Repo:
                 doc["base_commit"]["sha"] = self.tip
             compares.append(ok(doc) if not isinstance(doc, dict) or "exit" not in doc else doc)
         routes[key(["api", f"repos/{self.slug}/compare/{self.default}...{self.head}"])] = compares
+        routes[key(self.graphql_argv(REVIEW_QUERY))] = (
+            [self.review_answer(None)] if self.reviews is None else self.reviews
+        )
         routes[key(self.merge_call)] = [self.merge_answer]
         routes[key(self.graphql_argv(MERGED_QUERY))] = [
             self.merged_answer(document) for document in [*self.merged_first, self.merged]
@@ -554,13 +565,13 @@ class Rig:
         self.store = make_store(tmp_path)
         self.port = TestPort(self.store.paths)
 
-    def run(self, *extra, argv=None) -> Result:
+    def run(self, *extra, argv=None, gh=None) -> Result:
         self.fake.set_routes(self.repo.routes())
         out, err = io.StringIO(), io.StringIO()
         code = gate.run(
             self.repo.argv(*extra) if argv is None else argv,
             records=self.port,
-            gh=self.fake.transport(),
+            gh=gh or self.fake.transport(),
             store_check=self.store.check,
             out=out,
             err=err,

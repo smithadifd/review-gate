@@ -31,6 +31,12 @@ the creation time, only when two timeline reads bracket a read of the pull
 request's record showing it non-draft. The REST record carries a body; only
 its number, draft flag and creation time are read.
 
+Host review (stage 11). ``host_review_gate`` is one read of its own,
+``REVIEW_QUERY``: the head and GitHub's review decision. Null or ``APPROVED``
+at the pinned head goes on; ``REVIEW_REQUIRED`` and ``CHANGES_REQUESTED``
+refuse ``host_review_missing``, another head ``head_mismatch``, and anything
+else ``host_review_unreadable``.
+
 Workflow files are read from the git objects of an exact commit sha
 (``git/commits``, then ``git/trees``, then ``git/blobs``), never from a
 branch name.
@@ -58,6 +64,10 @@ STATE_QUERY = (
 MERGED_QUERY = (
     "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
     "{pullRequest(number:$number){state merged headRefOid mergeCommit{oid message}}}}"
+)
+REVIEW_QUERY = (
+    "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
+    "{pullRequest(number:$number){headRefOid reviewDecision}}}"
 )
 # Read 2 must equal read 1 on every one of these, each refused by its own name.
 STATE_FIELDS = (
@@ -538,6 +548,31 @@ def default_tip(gh, pr, default: str) -> str:
     ):
         refuse("main_tip_unreadable", f"refs/heads/{default} does not read as a commit")
     return target["sha"]
+
+
+def host_review_gate(gh, pr, sha: str) -> None:
+    """GitHub misses no required review at ``sha``: the decision is null or APPROVED, else a refusal.
+
+    Only JSON null means no decision. A field that failed can arrive as null
+    beside ``errors``, so a response with ``errors`` is unreadable whatever
+    data it carries.
+    """
+    doc = graphql(gh, REVIEW_QUERY, pr.owner, pr.repo, pr.number, "host_review_unreadable")
+    if not isinstance(doc, dict) or "errors" in doc:
+        refuse("host_review_unreadable", "errors" if isinstance(doc, dict) else "not an object")
+    try:
+        pull = doc["data"]["repository"]["pullRequest"]
+        head = pull["headRefOid"]
+        decision = pull["reviewDecision"]
+    except (KeyError, TypeError):
+        refuse("host_review_unreadable", "the review decision read is malformed")
+    if head != sha:
+        refuse("head_mismatch", f"pr={repr(head)[:100]} given={sha}")
+    if decision is None or decision == "APPROVED":
+        return
+    if decision in ("REVIEW_REQUIRED", "CHANGES_REQUESTED"):
+        refuse("host_review_missing", decision)
+    refuse("host_review_unreadable", f"reviewDecision is {repr(decision)[:100]}")
 
 
 def merged_state(gh, pr) -> dict:

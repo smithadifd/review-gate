@@ -1,4 +1,4 @@
-"""Stage 11's retry and the gate's own squash line: when a call is made again, and which merge counts.
+"""Stage 11's retry, the gate's own squash line and the host's review decision: when a call is made, and which merge counts.
 
 The gate's line carries a nonce made by the run that makes the call. The fake gh puts that run's nonce where a
 test writes ``<NONCE>`` (the latest merge call's) or ``<NONCE:N>`` (the Nth call's), so a test can say which
@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import io
+import json
 import re
 from pathlib import Path
 
@@ -16,8 +17,9 @@ import pytest
 
 import review_gate
 from review_gate import merge, recovery
-from review_gate.gate import Gate
-from review_gate.github import MERGED_QUERY
+from review_gate.gate import Admission, Gate, admit, check
+from review_gate.gh import GhResult
+from review_gate.github import MERGED_QUERY, REVIEW_QUERY
 from review_gate.grammar import parse_merge_args
 from review_gate.merge import stage_merge
 from review_gate.records import merge_key
@@ -48,11 +50,11 @@ def key_of(r):
     return merge_key("octo/widget", 7, r.repo.head)
 
 
-def drive_gate(rig):
+def drive_gate(rig, gh=None):
     """Stage 11 alone, so no earlier stage can refuse first; the gate comes back with the result."""
     rig.fake.set_routes(rig.repo.routes())
     out, err = io.StringIO(), io.StringIO()
-    gate = Gate(args=parse_merge_args(rig.repo.argv()), records=rig.port, gh=rig.fake.transport(),
+    gate = Gate(args=parse_merge_args(rig.repo.argv()), records=rig.port, gh=gh or rig.fake.transport(),
                 store_check=rig.store.check, out=out, err=err, item=ITEM)
     try:
         code = stage_merge(gate)
@@ -65,12 +67,12 @@ def drive(rig):
     return drive_gate(rig)[0]
 
 
-def recover(rig):
+def recover(rig, gh=None):
     rig.fake.set_routes(rig.repo.routes())
     argv = rig.repo.argv()
     argv[0] = "recover"
     out, err = io.StringIO(), io.StringIO()
-    code = recovery.run(argv, records=rig.port, gh=rig.fake.transport(), store_check=rig.store.check,
+    code = recovery.run(argv, records=rig.port, gh=gh or rig.fake.transport(), store_check=rig.store.check,
                         out=out, err=err)
     return Result(code, out.getvalue(), err.getvalue())
 
@@ -739,3 +741,397 @@ def test_two_runs_retrying_one_head_only_the_run_whose_call_merged_is_done(ledge
     third = r.run()
     assert (third.code, third.reason) == (2, "merge_already_finished"), third.err
     assert len(r.merge_calls()) == 2
+
+
+# ---- the host's review decision -------------------------------------------
+
+REFUSED_BY_HOST = "the base branch requires a review"
+
+
+class ReviewGh:
+    """The fake gh with the review read counted, watched and, for an answer no route can give, answered here."""
+
+    def __init__(self, r, answer=None, watch=None):
+        self.transport = r.fake.transport()
+        self.argv = r.repo.graphql_argv(REVIEW_QUERY)
+        self.answer = answer
+        self.watch = watch
+        self.asked = 0
+
+    def run(self, args):
+        if args == self.argv:
+            self.asked += 1
+            if self.watch is not None:
+                self.watch()
+            if isinstance(self.answer, Refusal):
+                raise self.answer
+            if isinstance(self.answer, bytes):
+                return GhResult(0, self.answer, b"")
+        return self.transport.run(args)
+
+
+def decided(value):
+    """An answer carrying ``value`` as the decision, at the pull request's head."""
+    return lambda repo: repo.review_answer(value)
+
+
+def without_the_field(repo):
+    return ok({"data": {"repository": {"pullRequest": {"headRefOid": repo.head}}}})
+
+
+def null_beside_errors(repo):
+    return ok({
+        "data": {"repository": {"pullRequest": {"headRefOid": repo.head, "reviewDecision": None}}},
+        "errors": [{"message": "reviewDecision could not be read"}],
+    })
+
+
+# Each input state: what the review read answers, and how the refusal starts (None when the merge goes on).
+REVIEWS = {
+    "null": (decided(None), None),
+    "approved": (decided("APPROVED"), None),
+    "review-required": (decided("REVIEW_REQUIRED"), "host_review_missing: REVIEW_REQUIRED\n"),
+    "changes-requested": (decided("CHANGES_REQUESTED"), "host_review_missing: CHANGES_REQUESTED\n"),
+    "unknown-word": (decided("COMMENTED"), "host_review_unreadable: "),
+    "wrong-case": (decided("approved"), "host_review_unreadable: "),
+    "empty-string": (decided(""), "host_review_unreadable: "),
+    "false": (decided(False), "host_review_unreadable: "),
+    "zero": (decided(0), "host_review_unreadable: "),
+    "empty-list": (decided([]), "host_review_unreadable: "),
+    "empty-object": (decided({}), "host_review_unreadable: "),
+    "true": (decided(True), "host_review_unreadable: "),
+    "number": (decided(7), "host_review_unreadable: "),
+    "approved-in-a-list": (decided(["APPROVED"]), "host_review_unreadable: "),
+    "field-missing": (without_the_field, "host_review_unreadable: "),
+    "null-beside-errors": (null_beside_errors, "host_review_unreadable: "),
+    "repository-null": (lambda repo: ok({"data": {"repository": None}}), "host_review_unreadable: "),
+    "pull-request-null": (lambda repo: ok({"data": {"repository": {"pullRequest": None}}}),
+                          "host_review_unreadable: "),
+    "document-a-list": (lambda repo: ok([]), "host_review_unreadable: "),
+    "gh-failed": (lambda repo: fail(), "host_review_unreadable: "),
+    "stdout-empty": (lambda repo: ok(""), "host_review_unreadable: "),
+    "not-json": (lambda repo: ok("not json"), "host_review_unreadable: "),
+    "not-utf-8": (lambda repo: b"\xff\xfe", "host_review_unreadable: "),
+    "timeout": (lambda repo: Refusal("gh_timeout", "gh exceeded its deadline"), "gh_timeout: "),
+    "cannot-start": (lambda repo: Refusal("gh_unavailable", "gh could not start"), "gh_unavailable: "),
+    "another-head": (lambda repo: repo.review_answer("APPROVED", head=oid("other")), "head_mismatch: "),
+}
+# One of each kind of input, for the actions that must not read the decision at all.
+ONE_OF_EACH = (
+    "null", "approved", "review-required", "changes-requested", "unknown-word", "wrong-case", "empty-string",
+    "true", "field-missing", "null-beside-errors", "repository-null", "gh-failed", "not-json", "timeout",
+    "cannot-start", "another-head",
+)
+
+
+def review_gh(r, name, watch=None):
+    answer = REVIEWS[name][0](r.repo)
+    if isinstance(answer, dict):
+        r.repo.reviews = [answer]
+        answer = None
+    return ReviewGh(r, answer, watch)
+
+
+@pytest.fixture(params=["first", "retry"])
+def action(rig, request):
+    """The two ways a run reaches the merge call: no intent yet, or a started one on an open pull request."""
+    if request.param == "retry":
+        rig.port.state = "started"
+        rig.repo.merged_first = [OPEN]
+    return request.param
+
+
+def assert_stops_before_the_call(rig, result):
+    assert (result.code, result.out) == (2, ""), result.err
+    assert result.err.count("\n") == 1 and "attempt=" not in result.err, result.err
+    assert rig.merge_calls() == []
+    assert not {"write_intent", "resume_intent"} & set(rig.port.names())
+    assert_nothing_finished(rig)
+
+
+def test_the_review_read_asks_for_the_head_and_the_decision():
+    assert REVIEW_QUERY == (
+        "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
+        "{pullRequest(number:$number){headRefOid reviewDecision}}}"
+    )
+
+
+@pytest.mark.parametrize("name", [name for name, (_, refusal) in REVIEWS.items() if refusal is None])
+def test_no_decision_or_an_approval_merges(rig, action, name):
+    gh = review_gh(rig, name)
+    result = rig.run(gh=gh)
+    assert result.code == 0, result.err
+    assert gh.asked == 1
+    assert rig.merge_calls() == [rig.repo.merge_call]
+    assert rig.port.names().count("resume_intent") == (action == "retry")
+    assert rig.port.names().count("write_intent") == (action == "first")
+    assert "write_finished" in rig.port.names()
+
+
+@pytest.mark.parametrize("name", [name for name, (_, refusal) in REVIEWS.items() if refusal is not None])
+def test_any_other_answer_stops_before_the_intent_the_resume_and_the_call(rig, action, name):
+    gh = review_gh(rig, name)
+    result = rig.run(gh=gh)
+    assert result.err.startswith(REVIEWS[name][1]), result.err
+    assert gh.asked == 1
+    assert_stops_before_the_call(rig, result)
+
+
+def test_an_unknown_decision_is_shown_cut_to_100_characters(rig):
+    rig.repo.reviews = [rig.repo.review_answer("X" * 5000)]
+    result = rig.run()
+    assert result.err == "host_review_unreadable: reviewDecision is '" + "X" * 99 + "\n"
+    assert_stops_before_the_call(rig, result)
+
+
+@pytest.mark.parametrize("name", ONE_OF_EACH)
+def test_a_finished_key_refuses_without_the_review_read(rig, name):
+    rig.port.state = "finished"
+    gh = review_gh(rig, name)
+    result = rig.run(gh=gh)
+    assert result.reason == "merge_already_finished", result.err
+    assert gh.asked == 0
+    assert_stops_before_the_call(rig, result)
+
+
+@pytest.mark.parametrize("name", ONE_OF_EACH)
+def test_check_does_not_read_the_review_decision(rig, name):
+    gh = review_gh(rig, name)
+    rig.fake.set_routes(rig.repo.routes())
+    out, err = io.StringIO(), io.StringIO()
+    code = check(["check", *rig.repo.argv()[1:]], records=rig.port, gh=gh, store_check=rig.store.check,
+                 out=out, err=err)
+    assert (code, err.getvalue()) == (0, "")
+    assert out.getvalue() == f"would-merge {rig.repo.url} head={rig.repo.head}\n"
+    assert gh.asked == 0
+
+
+@pytest.mark.parametrize("name", ONE_OF_EACH)
+def test_admit_does_not_read_the_review_decision(rig, name):
+    gh = review_gh(rig, name)
+    rig.fake.set_routes(rig.repo.routes())
+    err = io.StringIO()
+    answer = admit(["check", *rig.repo.argv()[1:]], records=rig.port, gh=gh, store_check=rig.store.check, err=err)
+    assert isinstance(answer, Admission), err.getvalue()
+    assert gh.asked == 0
+
+
+@pytest.mark.parametrize("state,reason", [
+    ("finished", None), ("started", "merge_not_by_gate"), ("absent", "merge_intent_missing"),
+])
+@pytest.mark.parametrize("name", ONE_OF_EACH)
+def test_recover_does_not_read_the_review_decision(rig, name, state, reason):
+    rig.port.state = state
+    gh = review_gh(rig, name)
+    result = recover(rig, gh=gh)
+    assert gh.asked == 0
+    if reason is None:
+        assert result.code == 0, result.err
+        assert rig.port.names()[-1] == "close_items"
+    else:
+        assert (result.code, result.reason) == (2, reason), result.err
+        assert_nothing_finished(rig)
+
+
+def test_the_review_is_read_after_the_key_state_and_before_the_intent_or_the_resume(rig, action):
+    seen = []
+
+    def watch():
+        merged_reads = rig.fake.raw_calls().count(rig.repo.graphql_argv(MERGED_QUERY))
+        seen.append((rig.port.names(), merged_reads))
+
+    result = rig.run(gh=review_gh(rig, "null", watch))
+    assert result.code == 0, result.err
+    ((names, merged_reads),) = seen
+    assert names[-1] == "merge_state"
+    assert merged_reads == (action == "retry"), "a retry reads the merged state first"
+    assert rig.port.names()[len(names)] == ("resume_intent" if action == "retry" else "write_intent")
+
+
+@pytest.mark.parametrize("merged,reason", [
+    pytest.param(merged_with("Add a widget (#7)\n\nMerged by hand"), "merge_not_by_gate", id="merged"),
+    pytest.param({**OPEN, "state": "CLOSED"}, "merge_intent_unreconciled", id="closed"),
+])
+def test_a_started_key_that_is_not_open_refuses_before_the_review_read(rig, merged, reason):
+    rig.port.state = "started"
+    rig.repo.merged = merged
+    gh = review_gh(rig, "review-required")
+    result, _ = drive_gate(rig, gh=gh)
+    assert result.reason == reason, result.err
+    assert gh.asked == 0
+    assert_stops_before_the_call(rig, result)
+
+
+def test_the_intent_the_resume_and_the_call_each_have_one_site_after_the_review_read():
+    package = Path(review_gate.__file__).parent
+    trees = {path.name: ast.parse(path.read_text(encoding="utf-8")) for path in sorted(package.rglob("*.py"))}
+    (stage,) = [node for node in ast.walk(trees["merge.py"])
+                if isinstance(node, ast.FunctionDef) and node.name == "stage_merge"]
+    lines = {}
+    for name in ("host_review_gate", "write_intent", "resume_intent", "merge_argv"):
+        sites = [(file, node.lineno) for file, tree in trees.items() for node in calls_named(tree, name)]
+        assert [file for file, _ in sites] == ["merge.py"], f"{name}: {sites}"
+        lines[name] = sites[0][1]
+        assert stage.lineno < lines[name] <= stage.end_lineno, name
+    assert lines.pop("host_review_gate") < min(lines.values()), "the review is read before all three"
+    spelled = [
+        (file, node.lineno) for file, tree in trees.items() for node in ast.walk(tree)
+        if isinstance(node, (ast.List, ast.Tuple))
+        and [getattr(item, "value", None) for item in node.elts[:2]] == ["pr", "merge"]
+    ]
+    assert [file for file, _ in spelled] == ["merge.py"], f"only merge_argv spells the merge call: {spelled}"
+
+
+# ---- what gh said about a refused call ------------------------------------
+
+class CallSays:
+    """The fake gh, with the merge call's stderr replaced by the bytes ``say`` makes from its arguments."""
+
+    def __init__(self, r, say):
+        self.transport = r.fake.transport()
+        self.say = say
+
+    def run(self, args):
+        result = self.transport.run(args)
+        return result._replace(stderr=self.say(args)) if args[:2] == ["pr", "merge"] else result
+
+
+def refused_call(rig, say, *, merged=OPEN, exit_code=1):
+    """One run whose merge call exits ``exit_code``, writes ``say`` and leaves GitHub reading ``merged``."""
+    rig.repo.merged = merged
+    rig.repo.merge_answer = {"stdout": "", "exit": exit_code}
+    result = rig.run(gh=CallSays(rig, say if callable(say) else lambda args: say))
+    assert rig.merge_calls() == [rig.repo.merge_call]
+    return result
+
+
+def shown(result):
+    """The text of the line's gh_said field, which stands right before the attempt hash."""
+    field = re.search(r' gh_said=("(?:[^"\\]|\\.)*") attempt=[0-9a-f]{64}\n\Z', result.err)
+    assert field, result.err
+    return json.loads(field.group(1))
+
+
+def test_a_refused_call_says_why_before_the_attempt_hash(rig, action):
+    result = refused_call(rig, REFUSED_BY_HOST.encode() + b"\n")
+    (nonce,) = rig.nonces()
+    assert_exit4(rig, result, nonce)
+    assert result.err == (
+        f"merge_unconfirmed: gh pr merge exited 1; GitHub reads state='OPEN' head='{rig.repo.head}' "
+        f'gh_said="{REFUSED_BY_HOST}" attempt={attempt(key_of(rig), nonce)}\n'
+    )
+    assert_nothing_finished(rig)
+
+
+@pytest.mark.parametrize("stderr,text", [
+    pytest.param(b"first line\nsecond line\n", "first line", id="two-lines"),
+    pytest.param(b"\n  \t\r\nthe reason\n", "the reason", id="blank-lines-first"),
+    pytest.param("a\x1b[31mb\rc\x00d\u2028e\u202ef\n".encode("utf-8"), "a?[31mb?c?d?e?f", id="controls"),
+    pytest.param(b"bad \xff\xfe bytes\n", "bad ?? bytes", id="not-utf-8"),
+    pytest.param(b"x" * 5000, "x" * 200, id="long"),
+    pytest.param(b'"no" \\ attempt=' + b"0" * 64 + b"\n", '"no" \\ attempt=' + "0" * 64, id="poses-as-the-attempt"),
+])
+def test_the_first_line_that_is_not_blank_is_shown_as_printable_ascii(rig, action, stderr, text):
+    result = refused_call(rig, stderr)
+    assert_exit4(rig, result, rig.nonces()[0])
+    assert shown(result) == text
+
+
+@pytest.mark.parametrize("stderr", [b"", b"\n \t\n"], ids=["empty", "blank"])
+def test_a_refused_call_that_says_nothing_adds_no_field(rig, action, stderr):
+    result = refused_call(rig, stderr)
+    assert_exit4(rig, result, rig.nonces()[0])
+    assert "gh_said" not in result.err
+
+
+@pytest.mark.parametrize("say", [
+    pytest.param(lambda args: " ".join(args).encode() + b"\n", id="first-line"),
+    pytest.param(lambda args: b"refused\n" + " ".join(args).encode() + b"\n", id="later-line"),
+    pytest.param(lambda args: b"x" * 180 + args[-1].rsplit(" ", 1)[-1].encode(), id="across-the-cut"),
+])
+def test_text_that_carries_the_nonce_is_withheld(rig, action, say):
+    result = refused_call(rig, say)
+    (nonce,) = rig.nonces()
+    assert_exit4(rig, result, nonce)
+    assert " gh_said=withheld attempt=" in result.err
+    pieces = [nonce[start:start + 8] for start in range(len(nonce) - 7)]
+    assert not [piece for piece in pieces if piece in result.err], "no part of the nonce is shown"
+
+
+@pytest.mark.parametrize("merged,exit_code", [
+    pytest.param(OPEN, 0, id="exit-0-still-open"),
+    pytest.param({**OPEN, "state": "CLOSED"}, 1, id="closed"),
+    pytest.param({**OPEN, "headRefOid": oid("other")}, 1, id="another-head"),
+    pytest.param(merged_with("Add a widget (#7)\n\nMerged by hand"), 1, id="merged-by-hand"),
+])
+def test_no_other_exit_4_line_carries_what_gh_said(rig, action, merged, exit_code):
+    result = refused_call(rig, REFUSED_BY_HOST.encode(), merged=merged, exit_code=exit_code)
+    assert_exit4(rig, result, rig.nonces()[0])
+    assert "gh_said" not in result.err and REFUSED_BY_HOST not in result.err
+    assert ("; merge_not_by_gate: " in result.err) == (merged["state"] == "MERGED")
+
+
+def test_a_failed_read_after_a_refused_call_does_not_carry_what_gh_said(rig, action):
+    before = [rig.repo.merged_answer(OPEN)] if action == "retry" else []
+    rig.repo.extra[route(rig.repo.graphql_argv(MERGED_QUERY))] = [*before, fail()]
+    result = refused_call(rig, REFUSED_BY_HOST.encode())
+    assert_exit4(rig, result, rig.nonces()[0])
+    assert "gh_said" not in result.err and REFUSED_BY_HOST not in result.err
+
+
+def test_what_gh_said_does_not_undo_a_confirmed_merge(rig, action):
+    result = refused_call(rig, REFUSED_BY_HOST.encode(), merged=rig.repo.merged)
+    assert (result.code, result.err) == (0, "")
+    assert "write_finished" in rig.port.names()
+
+
+# ---- the review decision over the real ledger -----------------------------
+
+def test_a_missing_review_writes_no_intent_and_a_hand_merge_after_it_leaves_no_started_key(ledger_rig):
+    r = ledger_rig
+    key = reviewed(r)
+    r.repo.reviews = [r.repo.review_answer("REVIEW_REQUIRED")]
+    result = r.run()
+    assert (result.code, result.err) == (2, "host_review_missing: REVIEW_REQUIRED\n")
+    assert merge_records(r) == [] and r.merge_calls() == []
+    assert r.port.merge_state(ITEM, key) == "absent"
+    r.repo.merged = merged_with("Add a widget (#7)\n\nMerged by hand")
+    after = r.run(recovery=True)
+    assert (after.code, after.reason) == (2, "merge_intent_missing"), after.err
+    assert merge_records(r) == []
+
+
+def test_a_missing_review_on_a_retry_leaves_the_one_intent_started(ledger_rig):
+    r = ledger_rig
+    key = reviewed(r)
+    r.port.write_intent(ITEM, key)
+    r.repo.merged_first = [OPEN]
+    r.repo.reviews = [r.repo.review_answer("REVIEW_REQUIRED")]
+    result = r.run()
+    assert (result.code, result.err) == (2, "host_review_missing: REVIEW_REQUIRED\n")
+    assert merge_records(r) == ["review.merge-intent"] and r.merge_calls() == []
+    assert r.port.merge_state(ITEM, key) == "started"
+
+
+def test_an_approval_lost_after_the_read_is_refused_by_the_host_then_by_the_next_run_until_it_is_back(ledger_rig):
+    r = ledger_rig
+    key = reviewed(r)
+    # The fake gh answers in order across runs: each run reads the decision once.
+    r.repo.reviews = [r.repo.review_answer(value) for value in (None, "REVIEW_REQUIRED", "APPROVED")]
+    # Run 1 reads OPEN after its call; runs 2 and 3 read OPEN before theirs.
+    r.repo.merged_first = [OPEN, OPEN, OPEN]
+    r.repo.merge_answer = {"stdout": "", "stderr": REFUSED_BY_HOST + "\n", "exit": 1}
+    first = r.run()
+    assert_exit4(r, first, r.fake.nonces()[0])
+    assert shown(first) == REFUSED_BY_HOST
+    assert r.port.merge_state(ITEM, key) == "started"
+    second = r.run()
+    assert (second.code, second.err) == (2, "host_review_missing: REVIEW_REQUIRED\n")
+    assert r.port.merge_state(ITEM, key) == "started"
+    assert len(r.merge_calls()) == 1
+    r.repo.merge_answer = {"stdout": "", "exit": 0}
+    third = r.run()
+    assert third.code == 0, third.err
+    one, two = r.fake.nonces()
+    assert one != two
+    assert merge_records(r) == ["review.merge-intent", "review.merge-done"]
