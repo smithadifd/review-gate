@@ -368,7 +368,7 @@ Every exit-4 line (a call was made and its outcome is not confirmed) ends with
 `attempt=<sha256 of the key, a NUL byte and the nonce, in hex>`. A person can check a merge commit's
 nonce against it; the gate never reads it back and the hash helps no one forge a commit.
 
-Closing an already closed item is a no-op; close failures can be retried through `recover`, except on a loop-managed item whose pull request the loop linked (ledger 0.7.0): the ledger refuses that close (`reserved-transition:loop-close`), and `recover` keeps refusing until the loop closes the item.
+Closing an already closed item is a no-op; close failures can be retried through `recover`, except on a loop-managed item whose pull request the loop linked (ledger 0.7.0 and 0.8.1): the ledger refuses that close (`reserved-transition:loop-close`), and `recover` keeps refusing until the loop closes the item.
 
 A merge call that failed or was interrupted is retried by running the merge again. That run
 passes every stage again, then reads GitHub. When the read shows state OPEN, merged false, the
