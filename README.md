@@ -219,7 +219,7 @@ store-level uniqueness remains follow-up `LEDGER-PR-LINK-UNIQUE1`.
 | 0 | library merge completed and recorded | one stdout line: `merged <URL> head=<sha> merge_commit=<oid>` |
 | 0 | check passed stages 0 to 10; nothing written or merged | one stdout line: `would-merge <URL> head=<sha>` |
 | 2 | refused; this run merged nothing | one stderr line that starts with the refusal's name: `<name>: <detail>` |
-| 4 | a library merge call was made and its outcome is not confirmed in the records | one stderr line: `merge_unconfirmed: ...` or `merge_finish_unrecorded: ...` |
+| 4 | a library merge call was made and its outcome is not confirmed in the records | one stderr line: `merge_unconfirmed: ...` or `merge_finish_unrecorded: ...`; when `gh` exited non-zero and GitHub still reads the head open and unmerged, the line carries `gh_said="<gh's first stderr line that is not blank>"` before `attempt=` |
 
 An error that escapes a stage is a named refusal (`internal_error`), never a traceback.
 `check` exits only 0 (would merge) or 2 (refused, including internal errors), never 4.
@@ -239,7 +239,7 @@ Bare CLI merge stops after argument validation, before stage 1.
 | 8 | CI | every run bound to this pull request by its trigger fields and created after READY is green at job grain (a skipped job is not success), and every workflow the pull request's paths select has such a run; with no workflow file, `unchecked_head` unless `grant:no-ci:<owner>/<repo>` stands |
 | 9 | main is green | for each selected workflow that runs on a push to the default branch at its tip, by its file path: main's newest push run is on the default branch's tip, or an ancestor when every later commit changes no path admitted by the tip's push path filter; the run is green at job grain, a skipped job only with a valid main-tree proof; red jobs only with an exact `--remediation=` and its grant |
 | 10 | recheck | the file list and the state read again, equal on every field; stages 3 to 7 and every grant asked again and equal; the default branch's tip is in the head and is the tip stage 9 judged |
-| 11 | merge | the write-ahead intent (on a retry, an unmerged read and `resume_intent`), then a fresh 256-bit nonce, then `gh pr merge <URL> --squash --match-head-commit <sha> --body "Review-Gate-Merge: <merge key> <nonce>"`, then a read showing MERGED at that head with that line, carrying this run's nonce, first in the merge commit's body, then the finished record, then the items closed |
+| 11 | merge | on a retry, an unmerged read; then GitHub's review decision, null or `APPROVED` at the head; then the write-ahead intent (on a retry, `resume_intent`), then a fresh 256-bit nonce, then `gh pr merge <URL> --squash --match-head-commit <sha> --body "Review-Gate-Merge: <merge key> <nonce>"`, then a read showing MERGED at that head with that line, carrying this run's nonce, first in the merge commit's body, then the finished record, then the items closed |
 
 Stage 8 counts only runs created after the pull request was marked ready, so every workflow the merge needs must list `ready_for_review` in `on.pull_request.types`. A bare `pull_request:` uses GitHub's default types, which leave out `ready_for_review`, so flipping a draft to ready starts no run and stage 8 refuses `ci_no_runs`. A library caller may supply stage 8 through the keyword-only `gate.run(..., ci_stage=...)` or `gate.check(..., ci_stage=...)`; both take the same keyword-only arguments, and the command line never can replace stage 8.
 
@@ -372,13 +372,27 @@ Closing an already closed item is a no-op; close failures can be retried through
 
 A merge call that failed or was interrupted is retried by running the merge again. That run
 passes every stage again, then reads GitHub. When the read shows state OPEN, merged false, the
-same head and no merge commit, the records port's `resume_intent` is asked (it creates nothing
-and refuses unless the intent is started; its refusal means no call), a new nonce is made and one
-merge call is made. A run never makes more than one and never reuses a nonce. A started intent
+same head and no merge commit, GitHub's review decision is read as on a first attempt (below), the
+records port's `resume_intent` is asked (it creates nothing and refuses unless the intent is
+started; its refusal means no call), a new nonce is made and one merge call is made. A run never
+makes more than one and never reuses a nonce. A started intent
 whose read shows the pull request MERGED at the head refuses `merge_not_by_gate` with no call,
 whatever the merge commit says: only the run that made a call holds its nonce, so no path finishes
 a started intent from a merged read. Any other read makes no call. A pull request that already
 reads merged at stage 2 refuses `pr_not_open` there. There is no reset-to-absent operation.
+
+Before the intent is written or resumed, the run reads GitHub's review decision for the pull request
+once. Null (no decision) and `APPROVED` go on. `REVIEW_REQUIRED` and `CHANGES_REQUESTED` refuse
+`host_review_missing: <decision>`, even where the merging identity could bypass the review rule. A
+read that fails, carries `errors` or answers anything else refuses `host_review_unreadable`, and
+another head refuses `head_mismatch`. Each is exit 2 with no merge call, and the key stays as it was:
+absent on a first attempt, started on a retry. An `APPROVED` replaces no receipt, grant or CI rule,
+and `check`, `admit` and `recover` do not read the decision.
+
+When the call exits non-zero and GitHub still reads the head open and unmerged, the exit-4 line shows
+the first line `gh` wrote to stderr that is not blank, as `gh_said="..."` right before `attempt=`:
+characters outside printable ASCII become `?` and the text is cut to 200 characters. If `gh` echoed
+the run's nonce anywhere, the field is `gh_said=withheld`. The text decides nothing.
 
 `recover` never merges and never writes a finished record. After grammar and store admission it
 resolves the current item and requires a live read of the pull request MERGED at the pinned head
@@ -716,6 +730,10 @@ repairs the store. Use the strict readers for decisions.
 
 - GitHub's merge call takes an expected head and no expected base. A retarget, a default-branch
   change or a move of the default branch after the final reads and before GitHub merges is not seen.
+- A review dismissed, or changes requested, after the review decision is read and before the merge
+  call is not seen by the gate: the intent is written and GitHub decides. If GitHub refuses, the run
+  exits 4 with the key started, and the next run reads the decision again before it resumes. That read
+  is one more `gh` call, at most 60 seconds, between the final recheck and the merge.
 - A pull request flipped to draft and back to ready between stage 8 and the merge moves READY past
   the runs stage 8 counted, and the draft flag reads the same in both state reads.
 - A library caller supplying its own stage 8 owns what green CI means for its merges; the public

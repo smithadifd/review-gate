@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Read GitHub's review decision once in stage 11, before the merge intent is written and before a retry resumes one. `REVIEW_REQUIRED` and `CHANGES_REQUESTED` refuse the new name `host_review_missing: <decision>`, exit 2, with no intent and no merge call, so a pull request then merged by hand leaves no started key. No decision (null) and `APPROVED` go on. A failed, malformed or unknown answer refuses the new name `host_review_unreadable`, and another head refuses `head_mismatch`. An identity that may bypass the review rule on GitHub is still refused.
+- When the merge call exits non-zero and GitHub still reads the head open and unmerged, the exit-4 line adds `gh_said="<text>"` before `attempt=`: the first line `gh` wrote to stderr that is not blank, in printable ASCII and cut to 200 characters, or `gh_said=withheld` when `gh` echoed the run's nonce. Exit codes and the retry rule are unchanged.
+- Library callers that test with their own fake `gh` need an answer for the new query, `github.REVIEW_QUERY`. `check`, `admit` and `recover` do not send it.
+
 ## 0.9.2 — 2026-12-22
 
 - Accept ledger-hooks 0.8.1. The accepted versions are exactly 0.6.1, 0.6.2, 0.6.3, 0.7.0 and 0.8.1; 0.8.0 and every other version are still refused. The known limit on closing a loop-managed item whose pull request the loop linked applies with 0.8.1 as it does with 0.7.0: the ledger refuses that close (`reserved-transition:loop-close`) until the loop closes the item.
