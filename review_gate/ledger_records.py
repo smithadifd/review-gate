@@ -29,6 +29,10 @@ FAMILY_MODELS = (
     (re.compile(r"(?:google(?:-gemini-cli)?/)?gemini-[a-z0-9][a-z0-9._-]*"), "google"),
 )
 
+# The writer's locators for a finding with no file, or with a file and no line. The
+# namespace is reserved: a literal path under it counts as unlocated too.
+UNLOCATED = ("/unlocated:", "/unlocated/")
+
 
 def family(model):
     for pattern, value in FAMILY_MODELS:
@@ -323,15 +327,26 @@ class LedgerRecords:
     def open_bugs(self, subject, item):
         with self._open() as lg:
             counted = self._deciding(lg, subject, item)
-            proofs = []
+            blocks = []
+            # Judge every block before asking for any waiver, so a located block never
+            # hides one that no waiver can clear.
             for event in counted:
                 for finding in event.payload["findings"]:
                     if finding["cell"] != "block":
                         continue
+                    if finding["id"].startswith(UNLOCATED):
+                        refuse("open_bug_unlocated", f"{finding['id']}: a block with no location "
+                               "cannot be waived; it needs the owner's disposition")
                     finding_id, history = self._root_finding(lg, subject, item, event, finding)
-                    proof = ask_grant(self, waiver_grant_id(subject.repo, subject.number, finding_id),
-                                      "open_bug_unwaived", finding_id)
-                    proofs.append((finding_id, history, proof))
+                    if finding_id.startswith(UNLOCATED):
+                        refuse("open_bug_unlocated", f"{finding['id']}: a block first raised with no "
+                               f"location ({finding_id}) cannot be waived; it needs the owner's disposition")
+                    blocks.append((finding_id, history))
+            proofs = []
+            for finding_id, history in blocks:
+                proof = ask_grant(self, waiver_grant_id(subject.repo, subject.number, finding_id),
+                                  "open_bug_unwaived", finding_id)
+                proofs.append((finding_id, history, proof))
             return (tuple(_identity(e) for e in counted), tuple(proofs))
 
     def hardening(self, subject, item):
