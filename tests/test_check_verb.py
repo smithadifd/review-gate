@@ -159,6 +159,41 @@ def test_ledger_backed_check_appends_no_events(ledger_rig, monkeypatch, capsys):
     assert rig.merge_calls() == []
 
 
+def test_check_reports_unlocated_bug_without_writes(ledger_rig, monkeypatch, capsys):
+    from functools import partial
+    import json
+    from ledger import open_ledger
+    from review_gate.ledger_records import LedgerRecords
+    from review_gate.records import waiver_grant_id
+    from test_receipt_runner_documents import entry, first_round
+    rig = ledger_rig
+    event = first_round(rig, [entry("Nowhere in particular", "block", path=None, line=None)])
+    rig.documented_receipt("claude")
+    ident = event.payload["findings"][0]["id"]
+    rig.grant(waiver_grant_id(rig.subject.repo, rig.subject.number, ident))
+    rig.fake.set_routes(rig.repo.routes())
+    monkeypatch.setenv("LEDGER_DB", str(rig.db))
+    monkeypatch.setattr(cli, "LedgerRecords", partial(LedgerRecords, plugin_check=rig.plugin_check))
+    monkeypatch.setattr(cli, "GhTransport", lambda executable: rig.fake.transport())
+    monkeypatch.setattr(cli.StoreCheck, "shipped", lambda: rig.store.check)
+    policy = rig.db.parent / "guards.json"
+    policy.write_text(json.dumps({"version": 1, "patterns": list(rig.port.guard_patterns)}))
+    with open_ledger(rig.db, create=False) as ledger:
+        before = ledger.events()
+    code = cli.main(["check", *rig.repo.argv()[1:], "--guard-patterns", str(policy)])
+    captured = capsys.readouterr()
+    assert (code, captured.out) == (2, ""), captured
+    line = (f"open_bug_unlocated: {ident}: a block with no location cannot be waived; "
+            "it needs the owner's disposition\n")
+    assert captured.err == line
+    merged = rig.run()
+    assert (merged.code, merged.out, merged.err) == (2, "", line)
+    with open_ledger(rig.db, create=False) as ledger:
+        after = ledger.events()
+    assert after == before, "neither check nor merge may append an event"
+    assert rig.merge_calls() == []
+
+
 def test_supplied_ci_stage_runs_in_stage_eight(rig):
     rig.repo.pr_runs = []  # The shipped CI stage would refuse.
     seen = []

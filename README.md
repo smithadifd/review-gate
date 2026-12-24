@@ -310,7 +310,10 @@ or resolved carried hardens. Only adjudication changes unparseable to approved.
 Only deciding receipts are checked for the current files digest and an empty changes request;
 a later-round approval can correct either failure. Approved and changes-requested receipts count.
 Crashed and unparseable newest rounds never fall back.
-Block findings each need their own standing waiver. Every document harden, including one
+Block findings each need their own standing waiver. A block with no location cannot be
+waived: when its id, or the id it was first raised under, starts with `/unlocated:` or
+`/unlocated/`, stage 5 refuses `open_bug_unlocated` before it reads any waiver, whatever
+grant stands, and the finding needs the owner's disposition. Every document harden, including one
 collapsed into a block on the same id in the event, needs an exact-source child outside
 `--items`; a block waiver does not answer it. Links that name the pull request still
 refuse; any link type other than `child-of` and `item` whose target is the row still

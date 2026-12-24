@@ -173,6 +173,192 @@ def test_each_block_needs_its_own_waiver(ledger_rig):
     assert r.port.open_bugs(r.subject, ITEM)
 
 
+def first_raised(r, *findings, **changes):
+    """A round 1 receipt holding ``findings``, through review-gate's own writer."""
+    from test_receipt_runner_documents import first_round
+    return first_round(r, list(findings), **changes)
+
+
+def carried_blocks(r, first, *findings):
+    """Round 2 of the same lane, carrying ``findings`` as open blocks."""
+    from test_receipt_runner_documents import cells, second_round
+    from test_receipt_writer import write
+    count = len(findings)
+    return write(r, second_round(r, first, blocks_carried=list(findings),
+                                 cells=cells(block=count), open_bugs=count))
+
+
+def block_ids(event):
+    return [finding["id"] for finding in event.payload["findings"]]
+
+
+def waive(r, *finding_ids):
+    """A standing waiver for each id, read back so a refusal is never a missing grant."""
+    for finding_id in finding_ids:
+        grant_id = waiver_grant_id(r.subject.repo, r.subject.number, finding_id)
+        r.grant(grant_id)
+        assert r.port.standing(grant_id).status == "STANDING"
+
+
+def spy_on_lookups(r, monkeypatch):
+    """Every grant id the port is asked for from here on; the real answers still stand."""
+    asked, standing = [], r.port.standing
+
+    def spy(grant_id):
+        asked.append(grant_id)
+        return standing(grant_id)
+
+    monkeypatch.setattr(r.port, "standing", spy)
+    return asked
+
+
+def refused_unlocated(r, *named):
+    with pytest.raises(Refusal) as exc:
+        r.port.open_bugs(r.subject, ITEM)
+    assert exc.value.name == "open_bug_unlocated", exc.value.line()
+    for text in (*named, "cannot be waived", "owner's disposition"):
+        assert text in exc.value.detail, exc.value.line()
+
+
+@pytest.mark.parametrize("path,line,prefix", [
+    (None, None, "/unlocated:1#"),
+    ("src/app.py", None, "/unlocated/src/app.py:1#"),
+    ("/unlocated/a.py", 7, "/unlocated/a.py:7#"),
+], ids=["no-location", "file-only", "reserved-path"])
+def test_unlocated_block_is_not_waivable(ledger_rig, monkeypatch, path, line, prefix):
+    from test_receipt_runner_documents import entry
+    r = ledger_rig
+    event = first_raised(r, entry("Nowhere in particular", "block", path=path, line=line))
+    r.documented_receipt("claude")
+    (ident,) = block_ids(event)
+    assert ident.startswith(prefix)
+    waive(r, ident)
+    asked = spy_on_lookups(r, monkeypatch)
+    refused_unlocated(r, ident)
+    assert asked == [], "an unlocated block reached a waiver lookup"
+
+
+@pytest.mark.parametrize("path", [None, "f.py"], ids=["no-location", "file-only"])
+def test_unlocated_current_block_cannot_reuse_located_origin_waiver(ledger_rig, monkeypatch, path):
+    from test_receipt_runner_documents import entry, root
+    r = ledger_rig
+    bug = entry("Lost its line", "block", line=3)
+    first = first_raised(r, bug)
+    second = carried_blocks(r, first, dict(bug, file=path, line=None,
+                                           residual_root=root("f.py", 3, "Lost its line")))
+    r.documented_receipt("claude")
+    (origin,), (current,) = block_ids(first), block_ids(second)
+    assert origin.startswith("f.py:3#") and current.startswith("/unlocated")
+    waive(r, origin)
+    asked = spy_on_lookups(r, monkeypatch)
+    refused_unlocated(r, current)
+    assert asked == [], "an unlocated block reached its origin's waiver"
+
+
+@pytest.mark.parametrize("path,origin_path", [(None, "/unlocated"), ("f.py", "/unlocated/f.py")],
+                         ids=["no-location", "file-only"])
+def test_located_current_block_cannot_use_unlocated_origin_waiver(ledger_rig, monkeypatch, path, origin_path):
+    from test_receipt_runner_documents import entry, root
+    r = ledger_rig
+    bug = entry("Found its line", "block", path=path, line=None)
+    first = first_raised(r, bug)
+    second = carried_blocks(r, first, dict(bug, file="f.py", line=3,
+                                           residual_root=root(origin_path, 1, "Found its line")))
+    r.documented_receipt("claude")
+    (origin,), (current,) = block_ids(first), block_ids(second)
+    assert origin.startswith(f"{origin_path}:1#") and current.startswith("f.py:3#")
+    waive(r, origin, current)
+    asked = spy_on_lookups(r, monkeypatch)
+    refused_unlocated(r, current, origin)
+    assert asked == [], "an unlocated origin reached a waiver lookup"
+
+
+@pytest.mark.parametrize("waived", [False, True], ids=["unwaived", "waived"])
+@pytest.mark.parametrize("across_lanes", [False, True], ids=["one-receipt", "across-lanes"])
+@pytest.mark.parametrize("located_first", [True, False], ids=["located-first", "unlocated-first"])
+def test_unlocated_block_precedes_all_waiver_lookups(ledger_rig, monkeypatch, located_first, across_lanes, waived):
+    from test_receipt_runner_documents import entry
+    r = ledger_rig
+    located = entry("Here", "block", line=3)
+    unlocated = entry("Nowhere", "block", path=None, line=None)
+    pair = [located, unlocated] if located_first else [unlocated, located]
+    if across_lanes:
+        events = [first_raised(r, pair[0]),
+                  first_raised(r, pair[1], lane="claude", served_model="claude-opus-x")]
+    else:
+        events = [first_raised(r, *pair)]
+        r.documented_receipt("claude")
+    found = [ident for event in events for ident in block_ids(event)]
+    assert [ident.startswith("/unlocated:") for ident in found] == [not located_first, located_first]
+    if waived:
+        waive(r, *found)
+    asked = spy_on_lookups(r, monkeypatch)
+    refused_unlocated(r, found[1 if located_first else 0])
+    assert asked == [], "a waiver was looked up before every block was judged"
+
+
+def test_unlocated_origin_precedes_all_waiver_lookups(ledger_rig, monkeypatch):
+    from test_receipt_runner_documents import entry, root
+    r = ledger_rig
+    here, nowhere = entry("Here", "block", line=3), entry("Nowhere", "block", path=None, line=None)
+    first = first_raised(r, here, nowhere)
+    second = carried_blocks(r, first, dict(here, residual_root=root("f.py", 3, "Here")),
+                            dict(nowhere, file="g.py", line=4, residual_root=root("/unlocated", 1, "Nowhere")))
+    r.documented_receipt("claude")
+    assert [ident.partition("#")[0] for ident in block_ids(second)] == ["f.py:3", "g.py:4"]
+    asked = spy_on_lookups(r, monkeypatch)
+    refused_unlocated(r, block_ids(second)[1], block_ids(first)[1])
+    assert asked == [], "a waiver was looked up before every origin was judged"
+
+
+def test_located_blocks_keep_independent_origin_waivers(ledger_rig):
+    from test_receipt_runner_documents import entry, moved
+    r = ledger_rig
+    bugs = [entry("First bug", "block", line=3), entry("Second bug", "block", path="g.py", line=5)]
+    first = first_raised(r, *bugs)
+    second = carried_blocks(r, first, moved(bugs[0], "block", 13), moved(bugs[1], "block", 15))
+    r.documented_receipt("claude")
+    origins = block_ids(first)
+    assert not set(origins) & set(block_ids(second)), "the carried copies must have moved"
+    waive(r, origins[0])
+    with pytest.raises(Refusal) as exc:
+        r.port.open_bugs(r.subject, ITEM)
+    assert exc.value.name == "open_bug_unwaived", exc.value.line()
+    assert exc.value.detail.startswith(origins[1] + ":"), exc.value.line()
+    waive(r, origins[1])
+    proofs = r.port.open_bugs(r.subject, ITEM)[1]
+    assert [(origin, [identity[0] for identity in history], proof.grant_id)
+            for origin, history, proof in proofs] == [
+        (origin, [first.id], waiver_grant_id(r.subject.repo, r.subject.number, origin)) for origin in origins]
+
+
+@pytest.mark.parametrize("path", [
+    "/unlocated-extra.py", "/unlocatedness/a.py", "/Unlocated/a.py", "unlocated/a.py", "src/unlocated/a.py"])
+def test_unlocated_prefix_neighbors_remain_waivable(ledger_rig, path):
+    from test_receipt_runner_documents import entry
+    r = ledger_rig
+    event = first_raised(r, entry("An ordinary path", "block", path=path, line=3))
+    r.documented_receipt("claude")
+    (ident,) = block_ids(event)
+    assert ident.startswith(f"{path}:3#")
+    refused("open_bug_unwaived", r.port.open_bugs, r.subject, ITEM)
+    waive(r, ident)
+    assert [origin for origin, _, _ in r.port.open_bugs(r.subject, ITEM)[1]] == [ident]
+
+
+@pytest.mark.parametrize("path", [None, "src/app.py"], ids=["no-location", "file-only"])
+def test_unlocated_nit_is_not_an_open_bug(ledger_rig, monkeypatch, path):
+    from test_receipt_runner_documents import entry
+    r = ledger_rig
+    event = first_raised(r, entry("Tidy somewhere", "nit", path=path, line=None))
+    r.documented_receipt("claude")
+    (finding,) = event.payload["findings"]
+    assert finding["cell"] == "nit" and finding["id"].startswith("/unlocated")
+    asked = spy_on_lookups(r, monkeypatch)
+    assert r.port.open_bugs(r.subject, ITEM)[1] == ()
+    assert asked == []
+
+
 @pytest.mark.parametrize("cell", ["block", "harden"])
 def test_carried_root_is_exact(ledger_rig, cell):
     r = ledger_rig
