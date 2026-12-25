@@ -44,7 +44,7 @@ from .store import StoreCheck
 # The ledger-hooks versions whose receipt and merge-record schemas this command
 # was checked against. Exact strings only: a new version is added here, with a
 # CI matrix entry, once it has been checked.
-SUPPORTED_VERSIONS = frozenset({"0.6.1", "0.6.2", "0.6.3", "0.7.0", "0.8.1"})
+SUPPORTED_VERSIONS = frozenset({"0.6.1", "0.6.2", "0.6.3", "0.7.0", "0.8.1", "0.9.0"})
 
 
 def _accepted():
