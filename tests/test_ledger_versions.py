@@ -16,14 +16,16 @@ from rig import make_store
 from review_gate.ledger_runtime import SUPPORTED_VERSIONS, load_ledger
 from review_gate.refusal import Refusal
 
-ACCEPTED = ["0.6.1", "0.6.2", "0.6.3", "0.7.0", "0.8.1"]
+ACCEPTED = ["0.6.1", "0.6.2", "0.6.3", "0.7.0", "0.8.1", "0.9.0"]
 NEIGHBOURS = ["0.6.0", "0.7.1", "0.7.1-dev", "0.7", "v0.7.0", "0.7.0 ", "1.0.0",
               # inside the range from the lowest to the highest accepted version, but not in the set
               "0.6.4", "0.6.10",
               # loose spellings of an accepted version
               " 0.7.0", "0.7.0\n", "0.7.00", "0.6.1.0", "", "\uff10.\uff17.\uff10",
               # neighbours of 0.8.1: the release before it, the next patch, and loose spellings
-              "0.8.0", "0.8.2", "0.8.1-dev", "0.8", "v0.8.1", "0.8.1 "]
+              "0.8.0", "0.8.2", "0.8.1-dev", "0.8", "v0.8.1", "0.8.1 ",
+              # neighbours of 0.9.0: the next patch, development versions, and loose spellings
+              "0.9.1", "0.9.0-dev", "0.9.1-dev", "0.9", "v0.9.0", "0.9.0 "]
 
 
 def build_root(plugin, manifest_version, package_version, marker, name="ledger-hooks"):

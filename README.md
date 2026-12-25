@@ -51,9 +51,9 @@ Put the one you use on `PYTHONPATH` as an absolute path, for example
 `export PYTHONPATH="$HOME/.claude/plugins/cache/ledger-plugins/ledger-hooks/0.7.0"` (the shell
 expands `$HOME`); see Status for the rules it must pass. With `LEDGER_DB` set and no plugin root on
 `PYTHONPATH`, a verb refuses `ledger_plugin_missing`, exit 2. The accepted ledger-hooks
-versions are exactly `0.6.1`, `0.6.2`, `0.6.3`, `0.7.0` and `0.8.1`. The manifest's version must be one of
-them, and the imported ledger package must report the same version as the manifest; any other
-version, a range or a prefix refuses `ledger_version_unsupported`.
+versions are exactly `0.6.1`, `0.6.2`, `0.6.3`, `0.7.0`, `0.8.1` and `0.9.0`. The manifest's version
+must be one of them, and the imported ledger package must report the same version as the manifest;
+any other version, a range or a prefix refuses `ledger_version_unsupported`.
 
 **Check the install.** review-gate has no `--version` or `--help`: both refuse `command_unknown`,
 exit 2, and the usage line they print names only the retired `merge` verb. To check that the
@@ -371,7 +371,7 @@ Every exit-4 line (a call was made and its outcome is not confirmed) ends with
 `attempt=<sha256 of the key, a NUL byte and the nonce, in hex>`. A person can check a merge commit's
 nonce against it; the gate never reads it back and the hash helps no one forge a commit.
 
-Closing an already closed item is a no-op; close failures can be retried through `recover`, except on a loop-managed item whose pull request the loop linked (ledger 0.7.0 and 0.8.1): the ledger refuses that close (`reserved-transition:loop-close`), and `recover` keeps refusing until the loop closes the item.
+Closing an already closed item is a no-op; close failures can be retried through `recover`, except on a loop-managed item whose pull request the loop linked (ledger 0.7.0, 0.8.1 and 0.9.0): the ledger refuses that close (`reserved-transition:loop-close`), and `recover` keeps refusing until the loop closes the item.
 
 A merge call that failed or was interrupted is retried by running the merge again. That run
 passes every stage again, then reads GitHub. When the read shows state OPEN, merged false, the
