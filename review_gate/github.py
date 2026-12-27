@@ -14,8 +14,10 @@ or pull request, or a field of the wrong type refuses ``pr_view_unparseable``.
 
 Files. The file list is the comparison of the first state read's base OID
 and head OID, read with ``COMPARE_FILES_JQ`` (each file's name and previous
-name). A list at GitHub's 300-file cap refuses ``compare_files_capped``; one
-that does not list changedFiles files refuses ``pr_files_count_mismatch``.
+name). One that does not list changedFiles files refuses
+``pr_files_count_mismatch``. ``compare_file_paths`` refuses a list at GitHub's
+300-file cap, ``compare_files_capped``; ``read_files`` hands such a list to
+``changed_files.resolve_files``, which proves the complete list or refuses.
 ``files_digest`` is the sha256 of the sorted, de-duplicated paths (each
 rename's previous and new name), each NUL-terminated: the review runner's
 digest, so a receipt's recorded digest compares as it is.
@@ -221,16 +223,13 @@ def files_digest(paths) -> str:
     ).hexdigest()
 
 
-def compare_file_paths(data: bytes, changed_files) -> list:
-    """The paths of one COMPARE_FILES_JQ output: each previous name, then its name, first occurrence only."""
-    if not is_count(changed_files):
-        refuse("pr_files_unresolved", f"changedFiles={changed_files!r} is not a file count")
-    entries_count = sum(1 for line in data.split(b"\n") if line)
-    if entries_count >= COMPARE_FILES_CAP:
-        refuse(
-            "compare_files_capped",
-            f"the comparison lists {entries_count} files, its cap of {COMPARE_FILES_CAP}; the list may be truncated",
-        )
+def listed_count(data: bytes) -> int:
+    """How many entries one COMPARE_FILES_JQ output holds."""
+    return sum(1 for line in data.split(b"\n") if line)
+
+
+def file_entries(data: bytes) -> list:
+    """``(filename, previous filename or None)`` of each COMPARE_FILES_JQ line, in order."""
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
@@ -260,13 +259,11 @@ def compare_file_paths(data: bytes, changed_files) -> list:
             refuse("pr_files_unresolved", f"line {number} repeats filename {filename} (first on line {first[filename]})")
         first[filename] = number
         entries.append((filename, previous))
-    if len(entries) != changed_files:
-        refuse(
-            "pr_files_count_mismatch",
-            f"gh listed {len(entries)} file(s), the pull request reports changedFiles={changed_files}",
-        )
-    if not entries:
-        refuse("pr_files_unresolved", "the pull request lists no changed file")
+    return entries
+
+
+def entry_paths(entries) -> list:
+    """Each entry's previous name, then its name, first occurrence only."""
     paths = []
     for filename, previous in entries:
         if previous is not None:
@@ -275,14 +272,46 @@ def compare_file_paths(data: bytes, changed_files) -> list:
     return list(dict.fromkeys(paths))
 
 
+def compare_file_paths(data: bytes, changed_files) -> list:
+    """The paths of one COMPARE_FILES_JQ output below the cap; a list at the cap always refuses."""
+    if not is_count(changed_files):
+        refuse("pr_files_unresolved", f"changedFiles={changed_files!r} is not a file count")
+    entries_count = listed_count(data)
+    if entries_count >= COMPARE_FILES_CAP:
+        refuse(
+            "compare_files_capped",
+            f"the comparison lists {entries_count} files, its cap of {COMPARE_FILES_CAP}; the list may be truncated",
+        )
+    entries = file_entries(data)
+    if len(entries) != changed_files:
+        refuse(
+            "pr_files_count_mismatch",
+            f"gh listed {len(entries)} file(s), the pull request reports changedFiles={changed_files}",
+        )
+    if not entries:
+        refuse("pr_files_unresolved", "the pull request lists no changed file")
+    return entry_paths(entries)
+
+
 def compare_endpoint(pr, state: dict) -> str:
     return f"repos/{pr.owner}/{pr.repo}/compare/{state['baseRefOid']}...{state['headRefOid']}"
 
 
-def read_files(gh, pr, state: dict) -> list:
+def read_listing(gh, pr, state: dict) -> bytes:
+    """GitHub's file list for the state's base and head, as COMPARE_FILES_JQ lines; it may be cut at the cap."""
     endpoint = compare_endpoint(pr, state)
-    raw = call(gh, ["api", "--jq", COMPARE_FILES_JQ, endpoint], "pr_files_unresolved", f"gh api {endpoint}")
-    return compare_file_paths(raw, state["changedFiles"])
+    return call(gh, ["api", "--jq", COMPARE_FILES_JQ, endpoint], "pr_files_unresolved", f"gh api {endpoint}")
+
+
+def read_files(gh, pr, state: dict, guard_patterns=None) -> list:
+    """The complete changed paths; at the cap that needs the caller's guard patterns."""
+    from .changed_files import resolve_files  # that module builds on this one
+
+    _, _, paths = resolve_files(
+        gh, pr, state["baseRefOid"], state["headRefOid"], state["changedFiles"], read_listing(gh, pr, state),
+        guard_patterns,
+    )
+    return paths
 
 
 # ---- base in head --------------------------------------------------------

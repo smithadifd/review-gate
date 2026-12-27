@@ -30,6 +30,11 @@ The calls, by stage:
   returns when the intent exists and is not finished, and a ``Refusal`` means
   no call. It never creates the intent.
 
+``guard_patterns`` is an attribute, not a call: the caller's guard patterns, a
+list or tuple of strings. The gate uses it only for a change at or above
+GitHub's 300-file comparison cap, and refuses ``guard_set_missing`` there when
+it is absent or None.
+
 Grant ids and the write-ahead key are built only by the constructors below,
 so every reader and every writer of an ask uses one spelling. The
 ``owner/repo`` part is casefolded first: the ledger casefolds pull request

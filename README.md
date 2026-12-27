@@ -234,7 +234,7 @@ Bare CLI merge stops after argument validation, before stage 1.
 |---|---|---|
 | 0 | arguments | the grammar above |
 | 1 | store | the ledger database the records port names, its `-wal` and `-shm` files and its documents folder are not where a lane can write: no hand-back, `.omp`, git tree, registered lane root, lane settings write root, temp root or sandbox write root overlaps the database's directory (compared by file identity); the database has one link and is the caller's |
-| 2 | state read 1 | the head equals the sha; the pull request is open, not a draft, based on the default branch and not from a fork; the comparison's file list and its digest |
+| 2 | state read 1 | the head equals the sha; the pull request is open, not a draft, based on the default branch and not from a fork; the complete changed-file list and its digest (see [Large changes](#large-changes)) |
 | 3-7 | records | the item, the receipts, open bugs, hardening and the round cap, each answered by the records port |
 | 8 | CI | every run bound to this pull request by its trigger fields and created after READY is green at job grain (a skipped job is not success), and every workflow the pull request's paths select has such a run; with no workflow file, `unchecked_head` unless `grant:no-ci:<owner>/<repo>` stands |
 | 9 | main is green | for each selected workflow that runs on a push to the default branch at its tip, by its file path: main's newest push run is on the default branch's tip, or an ancestor when every later commit changes no path admitted by the tip's push path filter; the run is green at job grain, a skipped job only with a valid main-tree proof; red jobs only with an exact `--remediation=` and its grant |
@@ -276,6 +276,31 @@ workflow's own path, whatever the filter says: it is the definition being judged
 the gate clears this state; `--remediation` does not apply because it needs red jobs.
 Prevent it by listing the workflow's own path in its push filter. Clear it with a push to
 the default branch, outside the gate, that touches an admitted path.
+
+### Large changes
+
+GitHub lists at most 300 files for a comparison and does not say when it cut the list. Under 300 listed
+files the list is GitHub's, and its length must equal the pull request's `changedFiles`. At exactly 300,
+`review_gate.changed_files.resolve_files` proves the complete list or refuses:
+
+- it fetches the base and head commit ids of the state read, by id, from the repository's https address
+  on github.com into a temporary bare repository, and diffs them from their single merge base. The user's
+  and the system's git configuration, attributes, hooks, templates and replace refs have no effect, no
+  submodule is fetched, and credentials come only from `gh auth git-credential`;
+- the diff must have `changedFiles` entries and hold each of the 300 listed entries with the same
+  previous name;
+- a last state read must show the same base, head and `changedFiles`.
+
+A list that is not proved refuses, mostly under a `changed_files_` name (all of them are in the module's
+docstring), and nothing else is tried after it. A refusal for a failed command names the step and the exit
+code, never git's or `gh`'s error text. A fetch has 300 seconds and every other git step 120, after which
+the run refuses `changed_files_timeout`. The temporary folder is removed on every ending except SIGKILL.
+Each file read makes its own fetch, so one `check` or merge fetches twice.
+
+Above the cap the records port must supply `guard_patterns` (`guard_set_missing` otherwise). A
+guard-matched file that the change deletes, or renames to a path no pattern matches, refuses
+`changed_files_guard_removed_over_cap`; that change stays a hand merge. Train admissions and checks keep
+refusing a list at the cap, `compare_files_capped`.
 
 ## Library-only train checks
 
@@ -573,9 +598,10 @@ gh api "repos/<owner>/<repo>/compare/<base-sha>...<reviewed-head-sha>" --jq '[.f
 python3 -c 'import json; from review_gate.github import files_digest; print(files_digest(json.load(open("changed-paths.json"))))'
 ```
 
-Use the complete comparison file list (GitHub's compare response is capped at 300 files;
-merge refuses a capped list rather than trusting it). `record` itself makes no GitHub read
-and does not obtain these values for you.
+Use the complete comparison file list. GitHub's compare response is capped at 300 files, and
+merge never trusts a list at the cap: for such a change take the paths from
+`review_gate.changed_files.resolve_files` (see [Large changes](#large-changes)), which is the list
+merge digests. `record` itself makes no GitHub read and does not obtain these values for you.
 
 #### Approving lane, no findings
 
@@ -788,7 +814,7 @@ The ledger line installs one of the accepted versions; the suite runs unchanged 
 CI runs it once per accepted version.
 
 The runtime needs Python 3.11 or later, `gh` on `PATH`, and PyYAML; without PyYAML the command
-refuses `pyyaml_missing`.
+refuses `pyyaml_missing`. A change at GitHub's 300-file cap also needs `git` on `PATH`.
 
 This repository is public; CI runs on GitHub-hosted runners. Every job retains a condition that
 disables it if the repository becomes private. The no-person scan reads its work-email term (the one hard person term) and its private-system words

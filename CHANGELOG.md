@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Read the complete file list of a pull request with 300 changed files or more. GitHub lists at most 300 files for a comparison, so such a change always refused `compare_files_capped`. The new `review_gate.changed_files.resolve_files` fetches the two commits of the state read by id into a temporary bare repository, diffs them from their single merge base and accepts the list only when it has `changedFiles` entries, holds each of the 300 entries GitHub listed with the same previous name, and a last state read shows the same base, head and count. Any other result refuses by name with no fallback; a refusal for a failed command names the step and the exit code, never git's or gh's error text. Lists under 300 files are read as before, with no git process.
+- Above the cap a guard-matched file that is deleted, or renamed to a path no guard pattern matches, refuses `changed_files_guard_removed_over_cap`: that change stays a hand merge.
+- `github.read_files` takes the caller's guard patterns, and the gate reads them from the records port's `guard_patterns`. A port without them refuses `guard_set_missing` for a change at the cap; smaller changes do not need them. `compare_file_paths`, train admission and checks, and the per-commit file lists of stage 9 keep refusing a capped list.
+- `check` and the library merge need `git` on `PATH` for a change at the cap, and make one full fetch for each of their two file reads.
+
 ## 0.10.0 — 2026-12-25
 
 - Accept ledger-hooks 0.9.0. The accepted versions are exactly 0.6.1, 0.6.2, 0.6.3, 0.7.0, 0.8.1 and 0.9.0; 0.8.0 and every other version are still refused. The known limit on closing a loop-managed item whose pull request the loop linked applies with 0.9.0 as it does with 0.7.0 and 0.8.1: the ledger refuses that close (`reserved-transition:loop-close`) until the loop closes the item.

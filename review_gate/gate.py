@@ -7,7 +7,8 @@ stage, and any refusal stops the run before the next:
    the filesystem;
 1. store (``store``): the database the records port names is not where a
    lane can write;
-2. state read 1 and the file list (``github``);
+2. state read 1 and the file list (``github``; ``changed_files`` above
+   GitHub's 300-file cap, never for a train);
 3. item, 4. receipts, 5. open bugs, 6. hardening, 7. round cap: calls on the
    records port, each answering a token;
 8. CI at job grain (``ci``);
@@ -32,7 +33,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .ci import stage_ci
-from .github import compare_state, files_digest, read_files, read_state, state_gate, base_in_head
+from .github import (
+    base_in_head, compare_file_paths, compare_state, files_digest, read_files, read_listing, read_state, state_gate,
+)
 from .grammar import ITEM_ID, MergeArgs, parse_check_args, parse_merge_args
 from .main_green import TrainMain, stage_main_green, validate_train
 from .merge import UNCONFIRMED, stage_merge
@@ -77,6 +80,14 @@ class Gate:
     merge_called: bool = False
     attempt: str | None = None  # sha256(key NUL nonce), set with merge_called; never the nonce
     train_main: TrainMain | None = None
+    member: bool = False  # a train member admission
+
+
+def _changed_paths(gate: Gate) -> list:
+    """The complete changed paths; a train keeps refusing a list at GitHub's cap."""
+    if gate.member or gate.train_main is not None:
+        return compare_file_paths(read_listing(gate.gh, gate.args.pr, gate.state), gate.state["changedFiles"])
+    return read_files(gate.gh, gate.args.pr, gate.state, getattr(gate.records, "guard_patterns", None))
 
 
 def stage_store(gate: Gate) -> None:
@@ -88,7 +99,7 @@ def stage_state_read(gate: Gate) -> None:
     args = gate.args
     gate.state = read_state(gate.gh, args.pr)
     state_gate(gate.state, args.pr, args.sha)
-    gate.paths = read_files(gate.gh, args.pr, gate.state)
+    gate.paths = _changed_paths(gate)
     gate.digest = files_digest(gate.paths)
     gate.subject = Subject(
         url=args.url,
@@ -140,7 +151,7 @@ def _same_grant(gate: Gate, proof: GrantProof | None, refusal: str) -> None:
 
 def _check_snapshot(gate: Gate) -> None:
     args = gate.args
-    paths = read_files(gate.gh, args.pr, gate.state)
+    paths = _changed_paths(gate)
     final = read_state(gate.gh, args.pr)
     compare_state(gate.state, final)
     state_gate(final, args.pr, args.sha)
@@ -212,7 +223,7 @@ def admit(argv, *, records, gh, store_check, err) -> Admission | None:
     try:
         args = parse_check_args(argv)
         _no_remediation(args)
-        gate = Gate(args, records, gh, store_check, None, err)
+        gate = Gate(args, records, gh, store_check, None, err, member=True)
         for name, stage in STAGES[:STAGE_ORDER.index("round_cap")]:
             gate.stage = name
             stage(gate)

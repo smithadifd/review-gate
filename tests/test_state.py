@@ -50,10 +50,11 @@ def test_a_failed_state_read_refuses(rig):
     assert rig.merge_calls() == []
 
 
-def test_the_file_list_at_the_cap_refuses(rig):
+def test_a_file_list_at_the_cap_refuses_without_a_guard_set(rig):
+    """The complete list above the cap needs the port's guard patterns; tests/test_changed_files.py has the rest."""
     rig.repo.files = [[f"src/f{i}.py", None] for i in range(300)]
     result = rig.run()
-    assert result.reason == "compare_files_capped"
+    assert result.reason == "guard_set_missing", result.err
 
 
 def test_a_file_count_unlike_changed_files_refuses(rig):
