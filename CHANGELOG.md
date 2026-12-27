@@ -1,11 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 — 2026-12-27
 
-- Read the complete file list of a pull request with 300 changed files or more. GitHub lists at most 300 files for a comparison, so such a change always refused `compare_files_capped`. The new `review_gate.changed_files.resolve_files` fetches the two commits of the state read by id into a temporary bare repository, diffs them from their single merge base and accepts the list only when it has `changedFiles` entries, holds each of the 300 entries GitHub listed with the same previous name, and a last state read shows the same base, head and count. Any other result refuses by name with no fallback; a refusal for a failed command names the step and the exit code, never git's or gh's error text. Lists under 300 files are read as before, with no git process.
-- Above the cap a guard-matched file that is deleted, or renamed to a path no guard pattern matches, refuses `changed_files_guard_removed_over_cap`: that change stays a hand merge.
-- `github.read_files` takes the caller's guard patterns, and the gate reads them from the records port's `guard_patterns`. A port without them refuses `guard_set_missing` for a change at the cap; smaller changes do not need them. `compare_file_paths`, train admission and checks, and the per-commit file lists of stage 9 keep refusing a capped list.
-- `check` and the library merge need `git` on `PATH` for a change at the cap, and make one full fetch for each of their two file reads.
+- `check` and the library merge can now verify pull requests that change 300 files or more. When GitHub lists exactly 300 files, `review_gate.changed_files.resolve_files` fetches the base and head commits by ID into a temporary bare repository and compares the head with their single merge base. The count must match `changedFiles`, every listed path and previous name must agree, and a second read must confirm the same base, head and count. A failed check refuses the change without falling back to the partial list. Below 300 listed files, the gate makes no extra fetch or state read.
+- Tests at the cap use synthetic file lists only; no real pull request at the cap has been compared yet.
+- At the cap, put `git` on `PATH` and supply guard patterns through the records port’s `guard_patterns` or the `guard_patterns` argument to `github.read_files`. Each of the gate’s two file reads makes a full fetch. Missing patterns refuse `guard_set_missing`. Deleting a guarded file or renaming it outside the guard set refuses `changed_files_guard_removed_over_cap` and requires a hand merge.
+- `compare_file_paths`, train admission and checks, and the per-commit file lists at stage 9 still refuse a capped list.
 
 ## 0.10.0 — 2026-12-25
 
