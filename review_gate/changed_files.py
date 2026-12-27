@@ -265,7 +265,7 @@ class _HeldSignals:
 
 
 def _local_diff(remote: str, base: str, head: str) -> bytes:
-    """The name-status output from the merge base of the two commits to ``head``; its folder is always removed."""
+    """The name-status output from the merge base of the two commits to ``head``. The function tries to remove the temporary folder. Cleanup failure can trigger a refusal, but an earlier diff failure takes precedence."""
     signals = _HeldSignals()
     signals.hold()
     try:

@@ -294,7 +294,7 @@ files the list is GitHub's, and its length must equal the pull request's `change
 A list that is not proved refuses, mostly under a `changed_files_` name (all of them are in the module's
 docstring), and nothing else is tried after it. A refusal for a failed command names the step and the exit
 code, never git's or `gh`'s error text. A fetch has 300 seconds and every other git step 120, after which
-the run refuses `changed_files_timeout`. The temporary folder is removed on every ending except SIGKILL.
+the run refuses `changed_files_timeout`. The gate tries to remove the temporary folder unless stopped by SIGKILL. Cleanup failure can trigger a refusal, but an earlier diff failure takes precedence.
 Each file read makes its own fetch, so one `check` or merge fetches twice.
 
 Above the cap the records port must supply `guard_patterns` (`guard_set_missing` otherwise). A
