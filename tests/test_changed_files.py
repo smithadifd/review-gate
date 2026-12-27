@@ -209,6 +209,15 @@ def records(entries) -> bytes:
     return b"".join(record("M", path) if old is None else record("R090", old, path) for path, old in entries)
 
 
+@pytest.mark.parametrize("address", ["https://example.invalid/octo/widget.git", "ssh://example.invalid/octo/widget.git"])
+def test_the_rig_refuses_an_address_that_is_not_local(case, address):
+    """Git refuses the protocol itself, before it connects; a mutated remote cannot reach a network."""
+    done = subprocess.run([str(case.git.path), f"--git-dir={case.source}", "fetch", address, "main"],
+                          capture_output=True, text=True, env=dict(os.environ, GIT_ALLOW_PROTOCOL="https:ssh"))
+    assert done.returncode == 128
+    assert f"transport '{address.partition(':')[0]}' not allowed" in done.stderr
+
+
 # ---- which path runs ---------------------------------------------------------
 
 def test_299_files_run_no_git_and_no_second_read(case):

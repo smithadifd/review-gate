@@ -50,8 +50,12 @@ def test_a_failed_state_read_refuses(rig):
     assert rig.merge_calls() == []
 
 
-def test_a_file_list_at_the_cap_refuses_without_a_guard_set(rig):
+def test_a_file_list_at_the_cap_refuses_without_a_guard_set(rig, monkeypatch):
     """The complete list above the cap needs the port's guard patterns; tests/test_changed_files.py has the rest."""
+    def no_git(*_args):
+        raise AssertionError("the git step ran")
+
+    monkeypatch.setattr("review_gate.changed_files._local_diff", no_git)
     rig.repo.files = [[f"src/f{i}.py", None] for i in range(300)]
     result = rig.run()
     assert result.reason == "guard_set_missing", result.err

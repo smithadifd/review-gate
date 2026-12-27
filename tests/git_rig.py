@@ -5,7 +5,8 @@ real git, with GitHub's address of the test repository rewritten to a local
 one. A rule per step (``init``, ``fetch``, ``rev-parse base``, ``rev-parse
 head``, ``rev-parse shallow``, ``merge-base``, ``diff``) can change the
 arguments, the output or the exit code, stall, or change the temporary
-repository after the step. Nothing here reaches the network.
+repository after the step. Every git it runs may use the ``file`` protocol
+only, so an address that is not rewritten fails before any connection.
 """
 from __future__ import annotations
 
@@ -60,16 +61,15 @@ if "stdout" in rule:
     sys.exit(rule.get("exit", 0))
 if rule.get("exit") and not rule.get("run"):
     sys.exit(rule["exit"])
-env = dict(os.environ)
+env = dict(os.environ, GIT_ALLOW_PROTOCOL="file")
 if verb == "fetch":
-    env["GIT_ALLOW_PROTOCOL"] = "file:https"
     for old, new in rule.get("swap", []):
         argv = [word.replace(old, new) for word in argv]
     argv[argv.index("fetch") + 1:argv.index("fetch") + 1] = rule.get("extra", [])
     argv = ["-c", "url.file://" + SOURCE + ".insteadOf=" + URL] + argv
 done = subprocess.run([REAL] + argv, env=env)
 code = rule.get("exit") or done.returncode
-clean = dict(env, GIT_CONFIG_GLOBAL="/dev/null", GIT_ALLOW_PROTOCOL="file")
+clean = dict(env, GIT_CONFIG_GLOBAL="/dev/null")
 if "config" in rule:
     with open(os.path.join(git_dir, "config"), "a", encoding="utf-8") as handle:
         handle.write(rule["config"])
