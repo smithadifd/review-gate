@@ -1,7 +1,8 @@
 # Receipt reader refusal names
 
-review-gate is gaining its own copy of the toolkit's receipt reader. This map
-says, for each refusal the toolkit's reader makes, what each review-gate path
+review-gate is gaining its own copy of the receipt reader in the toolkit, a
+private repository of the author's that review-gate does not need to run. This
+map says, for each refusal the toolkit's reader makes, what each review-gate path
 answers. It is written before the ported code so the names are fixed first.
 
 The two paths:
