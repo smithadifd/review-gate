@@ -142,10 +142,10 @@ ported from. "Toolkit" means that repository throughout; review-gate does not ne
 # Retired: valid merge arguments produce cli_merge_requires_policy_entry, exit 2.
 review-gate merge <PR URL> <full head sha> --items ID[,ID...] [--remediation=JOB[,JOB...]]
 python3 -m review_gate merge ...
-review-gate check <PR URL> <full head sha> --items ID[,ID...] [--remediation=JOB[,JOB...]]
+review-gate check <PR URL> <full head sha> --items ID[,ID...] [--remediation=JOB[,JOB...]] --guard-patterns FILE
 review-gate recover <PR URL> <full head sha> --items ID[,ID...]
-review-gate import --store <absolute directory> --pr <PR URL>
-review-gate record < sol-round-1.json
+review-gate import --store <absolute directory> --pr <PR URL> --guard-patterns FILE
+review-gate record --guard-patterns FILE < sol-round-1.json
 review-gate item --pr <PR URL> [--lookup]
 ```
 
@@ -155,6 +155,8 @@ review-gate item --pr <PR URL> [--lookup]
 - `--items` is required: the ledger items the merge closes, comma separated.
 - `--remediation=` names exactly the jobs that are red on the default branch, for a merge onto a red
   main; it also needs the owner's grant `grant:remediation:<owner>/<repo>#<N>:<head>`.
+- `--guard-patterns FILE` is the guard patterns file that `check`, `record` and `import` require
+  with a ledger database; [Install](#install) gives its format.
 - `record` takes a [receipt document](#receipt-document-format), not a summary of a review;
   copy and fill one of the JSON examples below for each lane.
 
@@ -701,18 +703,22 @@ above. Run each lane, then pipe each lane's document in once:
 export LEDGER_DB=/absolute/path/to/ledger.db
 export PYTHONPATH=/absolute/path/to/ledger-hooks-plugin-root
 review-gate item --pr https://github.com/OWNER/REPO/pull/1
-review-gate record < sol-round-1.json
-review-gate record < claude-round-1.json
+review-gate record --guard-patterns guard-patterns.json < sol-round-1.json
+review-gate record --guard-patterns guard-patterns.json < claude-round-1.json
 ```
 
-Preconditions, none of which the verb supplies: `LEDGER_DB` is an absolute database file (unset
-refuses `records_unavailable`); the ledger plugin root is an absolute `PYTHONPATH` entry; and the
-pull request's item already exists and links the pull request (resolve it with
-`review-gate item --pr <URL>`), because `record` never creates or links items
+Preconditions, none of which the verb supplies: `LEDGER_DB` is an absolute database file (when it
+is unset or empty, `record` does not take `--guard-patterns` and the lines above refuse
+`argument_unknown`); the ledger plugin root is an absolute `PYTHONPATH` entry;
+`guard-patterns.json` is your guard patterns file for the repository under review, in the format
+[Install](#install) gives; and the pull request's item already exists and links the pull request
+(resolve it with `review-gate item --pr <URL>`), because `record` never creates or links items
 (`pr_item_missing` refuses).
 
-The argv is exactly `record`: no flag and no operand, so `records`, `record x` and `record --flag`
-refuse (`command_unknown`, `argument_unknown`) before standard input is read. Standard input is
+The one option is `--guard-patterns FILE` (or `--guard-patterns=FILE`); `record` takes no other
+flag and no operand. `records` refuses `command_unknown`. With a valid guard patterns file,
+`record x` and `record --flag` refuse `argument_unknown`; without the option they refuse
+`guard_set_missing`. Each of these refuses before standard input is read. Standard input is
 read as bytes, at most 65536 bytes plus one; a longer input refuses `receipt_doc_too_large` and is
 never cut to fit, and empty or closed input refuses `record_empty`. The verb adds no field and
 derives nothing: verdict, cells, family, the prior receipt chain and idempotency are the writer's, so
