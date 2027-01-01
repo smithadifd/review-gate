@@ -708,7 +708,7 @@ review-gate record --guard-patterns guard-patterns.json < claude-round-1.json
 ```
 
 Preconditions, none of which the verb supplies: `LEDGER_DB` is an absolute database file (when it
-is unset or empty, `record` does not take `--guard-patterns` and the lines above refuse
+is unset or empty, `record` does not take `--guard-patterns` and the two `record` lines refuse
 `argument_unknown`); the ledger plugin root is an absolute `PYTHONPATH` entry;
 `guard-patterns.json` is your guard patterns file for the repository under review, in the format
 [Install](#install) gives; and the pull request's item already exists and links the pull request
