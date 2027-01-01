@@ -4,6 +4,13 @@ A head-pinned merge library and companion commands for GitHub pull requests. The
 only at the exact head it is given, only when every stage below passes on review records and
 live GitHub reads. It never reads the pull request body as an input.
 
+- **State:** a 0.x release; [CHANGELOG.md](CHANGELOG.md) lists the versions, newest first.
+- **The command:** it cannot merge; only the library can. The command can still `check` whether a
+  merge would pass, find or create a pull request's `item`, `record` or `import` review receipts,
+  and `recover` (close the items of a merge the gate already recorded). See [Usage](#usage).
+- **Needs an existing ledger:** it works on an existing [ledger](https://github.com/smithadifd/ledger)
+  database through the `ledger-hooks` plugin, and does not create one. See [Install](#install).
+
 ## Install
 
 review-gate is a Python command, not a Claude plugin, so it has no marketplace entry. It needs
@@ -125,8 +132,9 @@ Patterns and locators are casefolded. A pattern matches under its written or its
 POSIX-normalized spelling against the locator's written or normalized spelling.
 Pattern normalization preserves `**` segments and never turns a non-empty pattern
 into an empty one. Empty, absolute and above-root locators also match their original
-spelling, failing closed. This normalization is deliberately stricter than the
-toolkit's own matcher.
+spelling, failing closed. This normalization is deliberately stricter than the matcher
+in the toolkit, a private repository of the author's that review-gate's receipt rules are
+ported from. "Toolkit" means that repository throughout; review-gate does not need it to run.
 
 ## Usage
 
